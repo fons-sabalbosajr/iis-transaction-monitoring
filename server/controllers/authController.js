@@ -1,0 +1,220 @@
+import xss from 'xss';
+import { env } from '../config/env.js';
+import { User } from '../models/User.js';
+import { sendApprovalRequestEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail } from '../services/emailService.js';
+import { createAuthToken, createVerificationCode, hashVerificationCode } from '../utils/tokenUtils.js';
+
+const cookieOptions = {
+  httpOnly: true,
+  secure: env.cookieSecure,
+  sameSite: env.cookieSecure ? 'none' : 'lax',
+  maxAge: 7 * 24 * 60 * 60 * 1000
+};
+
+const publicUser = (user) => ({
+  id: user._id,
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  accessPolicy: user.accessPolicy || {},
+  emailVerified: user.emailVerified,
+  approvalStatus: user.approvalStatus || 'approved',
+  lastLoginAt: user.lastLoginAt,
+  createdAt: user.createdAt
+});
+
+const setSessionCookie = (res, user) => {
+  const token = createAuthToken(user);
+  res.cookie('embr3_session', token, cookieOptions);
+};
+
+const issueVerificationCode = async (user) => {
+  const { code, codeHash } = createVerificationCode();
+  user.emailVerificationCode = codeHash;
+  user.emailVerificationExpires = new Date(Date.now() + 15 * 60 * 1000);
+  await user.save();
+  return code;
+};
+
+export const register = async (req, res, next) => {
+  try {
+    const name = xss(req.body.name.trim());
+    const email = req.body.email.trim().toLowerCase();
+    const existingUser = await User.findOne({ email })
+      .select('+emailVerificationCode +emailVerificationExpires');
+
+    if (existingUser) {
+      if (existingUser.approvalStatus === 'pending') {
+        return res.status(200).json({ pendingApproval: true, email });
+      }
+      if (!existingUser.emailVerified) {
+        const code = await issueVerificationCode(existingUser);
+        sendVerificationEmail({ to: existingUser.email, name: existingUser.name, code }).catch((err) => {
+          console.error('Verification email failed:', err.message);
+        });
+        return res.status(200).json({ requiresVerification: true, email });
+      }
+      return res.status(409).json({ message: 'An account with this email already exists.' });
+    }
+
+    const passwordHash = await User.hashPassword(req.body.password);
+    const user = await User.create({
+      name,
+      email,
+      passwordHash,
+      emailVerified: false,
+      approvalStatus: 'pending'
+    });
+
+    const approvers = await User.find({ role: { $in: ['admin', 'developer'] }, approvalStatus: { $ne: 'rejected' } }).distinct('email');
+    const recipients = approvers.length > 0 ? approvers : [env.emailHost];
+    sendApprovalRequestEmail({ to: recipients, name: user.name, email: user.email }).catch((err) => {
+      console.error('Approval request email failed:', err.message);
+    });
+
+    return res.status(201).json({ pendingApproval: true, email });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const verifyEmail = async (req, res, next) => {
+  try {
+    const email = req.body.email.trim().toLowerCase();
+    const codeHash = hashVerificationCode(req.body.code.trim());
+
+    const user = await User.findOne({
+      email,
+      emailVerificationCode: codeHash,
+      emailVerificationExpires: { $gt: new Date() }
+    }).select('+emailVerificationCode +emailVerificationExpires');
+
+    if (!user) {
+      return res.status(400).json({ message: 'Invalid or expired verification code.' });
+    }
+
+    user.emailVerified = true;
+    user.emailVerificationCode = undefined;
+    user.emailVerificationExpires = undefined;
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    setSessionCookie(res, user);
+
+    sendWelcomeEmail({ to: user.email, name: user.name }).catch((err) => {
+      console.error('Welcome email failed:', err.message);
+    });
+
+    return res.json({ user: publicUser(user) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const resendVerification = async (req, res, next) => {
+  try {
+    const email = req.body.email.trim().toLowerCase();
+    const user = await User.findOne({ email, emailVerified: false })
+      .select('+emailVerificationCode +emailVerificationExpires');
+
+    if (user) {
+      const code = await issueVerificationCode(user);
+      sendVerificationEmail({ to: user.email, name: user.name, code }).catch((err) => {
+        console.error('Verification email failed:', err.message);
+      });
+    }
+
+    return res.json({ message: 'If the account exists and is unverified, a new code has been sent.' });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const login = async (req, res, next) => {
+  try {
+    const email = req.body.email.trim().toLowerCase();
+    const user = await User.findOne({ email }).select('+passwordHash');
+
+    if (!user || !(await user.comparePassword(req.body.password))) {
+      return res.status(401).json({ message: 'Invalid email or password.' });
+    }
+
+    if ((user.approvalStatus || 'approved') === 'pending') {
+      return res.status(403).json({ message: 'Your account is waiting for developer approval.', pendingApproval: true, email });
+    }
+
+    if (user.approvalStatus === 'rejected') {
+      return res.status(403).json({ message: 'This account request was not approved.' });
+    }
+
+    if (!user.emailVerified) {
+      return res.status(403).json({
+        message: 'Please verify your email before signing in.',
+        requiresVerification: true,
+        email
+      });
+    }
+
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    setSessionCookie(res, user);
+    return res.json({ user: publicUser(user) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const logout = (req, res) => {
+  res.clearCookie('embr3_session', cookieOptions);
+  res.json({ message: 'Logged out successfully.' });
+};
+
+export const me = (req, res) => {
+  res.json({ user: publicUser(req.user) });
+};
+
+export const forgotPassword = async (req, res, next) => {
+  try {
+    const email = req.body.email.trim().toLowerCase();
+    const user = await User.findOne({ email, emailVerified: true }).select('+resetPasswordTokenHash +resetPasswordExpiresAt');
+
+    if (user) {
+      const { code, codeHash } = createVerificationCode();
+      user.resetPasswordTokenHash = codeHash;
+      user.resetPasswordExpiresAt = new Date(Date.now() + env.resetTokenMinutes * 60 * 1000);
+      await user.save();
+
+      await sendPasswordResetEmail({ to: user.email, name: user.name, code });
+    }
+
+    return res.json({ message: 'If the email exists, a password recovery code has been sent.' });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const resetPassword = async (req, res, next) => {
+  try {
+    const email = req.body.email.trim().toLowerCase();
+    const tokenHash = hashVerificationCode(req.body.code || req.body.token);
+    const user = await User.findOne({
+      email,
+      resetPasswordTokenHash: tokenHash,
+      resetPasswordExpiresAt: { $gt: new Date() }
+    }).select('+resetPasswordTokenHash +resetPasswordExpiresAt');
+
+    if (!user) {
+      return res.status(400).json({ message: 'Password reset code is invalid or expired.' });
+    }
+
+    user.passwordHash = await User.hashPassword(req.body.password);
+    user.resetPasswordTokenHash = undefined;
+    user.resetPasswordExpiresAt = undefined;
+    await user.save();
+
+    return res.json({ message: 'Password has been reset successfully.' });
+  } catch (error) {
+    return next(error);
+  }
+};

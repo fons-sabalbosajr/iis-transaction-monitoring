@@ -1,0 +1,230 @@
+import {
+  BgColorsOutlined,
+  BellOutlined,
+  CheckOutlined,
+  MoonOutlined,
+  ReloadOutlined,
+  SunOutlined
+} from '@ant-design/icons';
+import { Alert, Badge, Button, Card, Collapse, Empty, Flex, List, Slider, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { motion } from 'framer-motion';
+import { useEffect, useState } from 'react';
+import Swal from 'sweetalert2';
+import { useAuth } from '../context/useAuth.js';
+import { useTheme } from '../context/ThemeContext.jsx';
+import { listAppNotifications, markAllNotificationsRead } from '../utils/appNotifications.js';
+import { canEdit } from '../utils/accessPolicy.js';
+
+const { Title, Text } = Typography;
+
+const fadeIn = {
+  initial: { opacity: 0, y: 12 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.3 }
+};
+
+export default function SettingsPage() {
+  const { mode, applySettings, palette, PRESET_COLORS } = useTheme();
+  const { user } = useAuth();
+  const [draftMode, setDraftMode] = useState(mode);
+  const [draftPalette, setDraftPalette] = useState({ ...palette });
+  const [saved, setSaved] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+
+  useEffect(() => {
+    setDraftMode(mode);
+    setDraftPalette({ ...palette });
+  }, [mode, palette]);
+
+  useEffect(() => {
+    const refresh = () => listAppNotifications().then(setNotifications).catch(() => {});
+    refresh();
+    window.addEventListener('embr3:notifications-changed', refresh);
+    return () => window.removeEventListener('embr3:notifications-changed', refresh);
+  }, []);
+
+  const isDraftDark = draftMode === 'dark';
+  const hasChanges = draftMode !== mode || JSON.stringify(draftPalette) !== JSON.stringify(palette);
+  const canEditSettings = canEdit(user, 'page_settings');
+
+  const handleSave = () => {
+    applySettings(draftMode, draftPalette);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2500);
+    Swal.fire({ title: 'Settings saved', text: 'Appearance preferences have been applied.', icon: 'success', timer: 1800, showConfirmButton: false });
+  };
+
+  const handleReset = () => {
+    setDraftPalette({ primaryColor: '#1677ff', darkPrimaryColor: '#38bdf8', darkSurfaceColor: '#18191a', borderRadius: 6 });
+    setDraftMode('light');
+  };
+
+  const colorSwatches = (field) => (
+    <div className="appearance-color-grid">
+      {PRESET_COLORS.map((preset) => (
+        <Tooltip title={preset.label} key={`${field}-${preset.value}`}>
+          <button
+            type="button"
+            aria-label={preset.label}
+            onClick={() => setDraftPalette((p) => ({ ...p, [field]: preset.value }))}
+            disabled={!canEditSettings}
+            className={draftPalette[field] === preset.value ? 'appearance-swatch is-active' : 'appearance-swatch'}
+            style={{ background: preset.value }}
+          />
+        </Tooltip>
+      ))}
+      <input
+        type="color"
+        value={draftPalette[field] || '#1677ff'}
+        onChange={(e) => setDraftPalette((p) => ({ ...p, [field]: e.target.value }))}
+        disabled={!canEditSettings}
+        className="appearance-color-input"
+      />
+    </div>
+  );
+
+  const appearanceItems = [
+    {
+      key: 'mode',
+      label: (
+        <div className="appearance-collapse-label">
+          <span><MoonOutlined /> Theme Mode</span>
+          <Tag>{isDraftDark ? 'Dark' : 'Light'}</Tag>
+        </div>
+      ),
+      children: (
+        <Space align="center" wrap className="appearance-mode-control">
+          <SunOutlined style={{ color: '#faad14' }} />
+          <Switch checked={isDraftDark} disabled={!canEditSettings} onChange={(v) => setDraftMode(v ? 'dark' : 'light')} />
+          <MoonOutlined style={{ color: '#6366f1' }} />
+        </Space>
+      )
+    },
+    {
+      key: 'color',
+      label: (
+        <div className="appearance-collapse-label">
+          <span><BgColorsOutlined /> Primary Color</span>
+          <Tag color={draftPalette.primaryColor}>{draftPalette.primaryColor}</Tag>
+        </div>
+      ),
+      children: (
+        <div className="appearance-color-tools">
+          <Text type="secondary">Light mode accent used by menus, buttons, and highlights.</Text>
+          {colorSwatches('primaryColor')}
+        </div>
+      )
+    },
+    {
+      key: 'dark-color',
+      label: (
+        <div className="appearance-collapse-label">
+          <span><BgColorsOutlined /> Dark Mode Colors</span>
+          <Tag color={draftPalette.darkPrimaryColor}>{draftPalette.darkPrimaryColor}</Tag>
+        </div>
+      ),
+      children: (
+        <div className="appearance-color-tools">
+          <Text type="secondary">Dark accent color</Text>
+          {colorSwatches('darkPrimaryColor')}
+          <Text type="secondary">Dark surface color</Text>
+          <input
+            type="color"
+            value={draftPalette.darkSurfaceColor || '#18191a'}
+            onChange={(e) => setDraftPalette((p) => ({ ...p, darkSurfaceColor: e.target.value }))}
+            disabled={!canEditSettings}
+            className="appearance-surface-input"
+          />
+        </div>
+      )
+    },
+    {
+      key: 'radius',
+      label: (
+        <div className="appearance-collapse-label">
+          <span>Border Radius</span>
+          <Tag>{draftPalette.borderRadius}px</Tag>
+        </div>
+      ),
+      children: (
+        <Slider
+          min={0}
+          max={16}
+          step={1}
+          value={draftPalette.borderRadius}
+          onChange={(v) => setDraftPalette((p) => ({ ...p, borderRadius: v }))}
+          disabled={!canEditSettings}
+          marks={{ 0: 'Sharp', 8: '8', 16: 'Round' }}
+          tooltip={{ formatter: (v) => `${v}px` }}
+        />
+      )
+    }
+  ];
+
+  const tabItems = [
+    {
+      key: 'appearance',
+      label: <><SunOutlined /> Appearance</>,
+      children: (
+        <motion.div {...fadeIn}>
+          <Card size="small" className="settings-appearance-card">
+            <Collapse size="small" items={appearanceItems} defaultActiveKey={['mode', 'color', 'dark-color', 'radius']} />
+            <Space wrap style={{ marginTop: 14 }}>
+              {hasChanges && <Alert type="warning" showIcon title="Unsaved changes" style={{ padding: '4px 10px' }} />}
+              {saved && !hasChanges && <Alert type="success" showIcon title="Settings saved" style={{ padding: '4px 10px' }} />}
+              <Button type="primary" size="small" disabled={!hasChanges || !canEditSettings} onClick={handleSave} icon={<CheckOutlined />}>Save Changes</Button>
+              <Button size="small" onClick={handleReset} disabled={!hasChanges || !canEditSettings} icon={<ReloadOutlined />}>Reset</Button>
+            </Space>
+          </Card>
+        </motion.div>
+      )
+    },
+    {
+      key: 'notifications',
+      label: <><BellOutlined /> Notifications</>,
+      children: (
+        <motion.div {...fadeIn}>
+          <Card
+            size="small"
+            extra={<Button size="small" onClick={() => markAllNotificationsRead()}>Mark all read</Button>}
+          >
+            {notifications.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No notifications" />
+            ) : (
+              <List
+                size="small"
+                dataSource={notifications}
+                renderItem={(item) => (
+                  <List.Item>
+                    <List.Item.Meta
+                      avatar={<Badge status={item.read ? 'default' : item.type === 'warning' ? 'warning' : 'processing'} />}
+                      title={<Text strong={!item.read} style={{ fontSize: 12 }}>{item.title}</Text>}
+                      description={
+                        <Flex vertical gap={0}>
+                          <Text type="secondary" style={{ fontSize: 11 }}>{item.message}</Text>
+                          <Text type="secondary" style={{ fontSize: 10 }}>{item.source} - {new Date(item.createdAt).toLocaleString()}</Text>
+                        </Flex>
+                      }
+                    />
+                  </List.Item>
+                )}
+              />
+            )}
+          </Card>
+        </motion.div>
+      )
+    }
+  ];
+
+  return (
+    <motion.div className="page-container" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }}>
+      <div className="page-header">
+        <div>
+          <Title level={4} style={{ margin: 0, fontSize: 16 }}>Settings</Title>
+          <Text type="secondary" style={{ fontSize: 12 }}>Appearance and in-app notifications</Text>
+        </div>
+      </div>
+      <Tabs items={tabItems} type="card" size="small" />
+    </motion.div>
+  );
+}

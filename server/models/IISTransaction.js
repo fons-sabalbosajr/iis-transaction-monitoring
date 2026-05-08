@@ -1,0 +1,45 @@
+import mongoose from 'mongoose';
+
+const employeeMatchSchema = new mongoose.Schema(
+  {
+    _id: String,
+    embId: String,
+    name: String,
+    division: String,
+    section: String,
+    status: String
+  },
+  { _id: false }
+);
+
+const iisTransactionSchema = new mongoose.Schema(
+  {
+    transactionKey: { type: String, required: true, unique: true, index: true },
+    transactionNo: { type: String, index: true },
+    companyEmbId: String,
+    companyName: String,
+    subject: String,
+    type: { type: String, index: true },
+    status: { type: String, index: true },
+    senderName: { type: String, index: true },
+    receiverName: { type: String, index: true },
+    senderEmployee: employeeMatchSchema,
+    receiverEmployee: employeeMatchSchema,
+    dateStarted: String,
+    workingDays: Number,
+    dateLastActed: String,
+    daysFromLastActed: Number,
+    actionTaken: String,
+    remarks: String,
+    sheetName: String,
+    sourceFile: String,
+    uploadedAt: Date,
+    importedBy: String
+  },
+  { timestamps: true, collection: 'iis-data' }
+);
+
+iisTransactionSchema.index({ receiverName: 1, dateLastActed: -1 });
+iisTransactionSchema.index({ senderName: 1, dateLastActed: -1 });
+
+export default mongoose.model('IISTransaction', iisTransactionSchema);

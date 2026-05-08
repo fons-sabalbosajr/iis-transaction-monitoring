@@ -1,0 +1,39 @@
+{
+  "name": "embr3-iis-monitoring-api",
+  "version": "1.0.0",
+  "description": "Express and MongoDB API for EMBR3 IIS Monitoring System authentication.",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "dev": "nodemon server.js",
+    "start": "node server.js",
+    "check": "node --check server.js && node --check app.js && node --check controllers/authController.js && node --check controllers/adminController.js && node --check controllers/iisPersonnelController.js && node --check controllers/iisTransactionController.js && node --check middleware/authMiddleware.js && node --check middleware/errorMiddleware.js && node --check models/User.js && node --check models/IISTransaction.js && node --check routes/authRoutes.js && node --check routes/adminRoutes.js && node --check routes/iisPersonnelRoutes.js && node --check routes/iisTransactionRoutes.js && node --check services/emailService.js && node --check utils/tokenUtils.js"
+  },
+  "keywords": [
+    "express",
+    "mongodb",
+    "authentication",
+    "iis-monitoring"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "latest",
+    "cookie-parser": "latest",
+    "cors": "latest",
+    "dotenv": "latest",
+    "express": "latest",
+    "express-rate-limit": "latest",
+    "express-validator": "latest",
+    "helmet": "latest",
+    "hpp": "latest",
+    "jsonwebtoken": "latest",
+    "mongoose": "latest",
+    "morgan": "latest",
+    "nodemailer": "latest",
+    "xss": "latest"
+  },
+  "devDependencies": {
+    "nodemon": "latest"
+  }
+}

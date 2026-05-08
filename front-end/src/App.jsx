@@ -1,0 +1,76 @@
+import { lazy, Suspense } from 'react';
+import { Navigate, Route, BrowserRouter as Router, Routes } from 'react-router-dom';
+import { useAuth } from './context/useAuth.js';
+import AppLayout from './layouts/AppLayout.jsx';
+import AuthPage from './pages/AuthPage.jsx';
+import LoadingScreen from './components/LoadingScreen.jsx';
+import SkeletonPage from './components/SkeletonPage.jsx';
+import { hasAccess } from './utils/accessPolicy.js';
+
+const DashboardPage        = lazy(() => import('./pages/DashboardPage.jsx'));
+const TableManagerPage     = lazy(() => import('./pages/TableManagerPage.jsx'));
+const IISAccountsPage      = lazy(() => import('./pages/IISAccountsPage.jsx'));
+const IISTransactionsPage  = lazy(() => import('./pages/IISTransactionsPage.jsx'));
+const SettingsPage         = lazy(() => import('./pages/SettingsPage.jsx'));
+const DeveloperManagerPage = lazy(() => import('./pages/DeveloperManagerPage.jsx'));
+
+const ProtectedRoute = ({ children }) => {
+  const { isAuthenticated, loading } = useAuth();
+  if (loading) return <LoadingScreen />;
+  return isAuthenticated ? children : <Navigate to="/login" replace />;
+};
+
+const GuestRoute = ({ children }) => {
+  const { isAuthenticated, loading } = useAuth();
+  if (loading) return <LoadingScreen />;
+  return isAuthenticated ? <Navigate to="/" replace /> : children;
+};
+
+const AdminRoute = ({ children }) => {
+  const { user } = useAuth();
+  return user?.role === 'admin' ? children : <Navigate to="/" replace />;
+};
+
+const AccessRoute = ({ feature, children }) => {
+  const { user } = useAuth();
+  return hasAccess(user, feature) ? children : <Navigate to="/" replace />;
+};
+
+export default function App() {
+  return (
+    <Router>
+      <Routes>
+        {/* Guest routes */}
+        <Route path="/login" element={<GuestRoute><AuthPage mode="login" /></GuestRoute>} />
+        <Route path="/signup" element={<GuestRoute><AuthPage mode="signup" /></GuestRoute>} />
+        <Route path="/forgot-password" element={<GuestRoute><AuthPage mode="forgot" /></GuestRoute>} />
+        <Route path="/reset-password" element={<GuestRoute><AuthPage mode="reset" /></GuestRoute>} />
+
+        {/* Protected layout — all app pages share the sidebar/header */}
+        <Route
+          path="/"
+          element={
+            <ProtectedRoute>
+              <AppLayout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<AccessRoute feature="page_dashboard"><Suspense fallback={<SkeletonPage />}><DashboardPage /></Suspense></AccessRoute>} />
+          <Route path="table-manager" element={<AccessRoute feature="page_table_manager"><Suspense fallback={<SkeletonPage />}><TableManagerPage /></Suspense></AccessRoute>} />
+          <Route path="iis-accounts" element={<AccessRoute feature="page_iis_accounts"><Suspense fallback={<SkeletonPage />}><IISAccountsPage /></Suspense></AccessRoute>} />
+          <Route path="iis-transactions" element={<AccessRoute feature="page_iis_transactions"><Suspense fallback={<SkeletonPage />}><IISTransactionsPage /></Suspense></AccessRoute>} />
+          <Route path="settings" element={<AccessRoute feature="page_settings"><Suspense fallback={<SkeletonPage />}><SettingsPage /></Suspense></AccessRoute>} />
+          <Route
+            path="developer"
+            element={
+              <AccessRoute feature="page_developer"><Suspense fallback={<SkeletonPage />}><DeveloperManagerPage /></Suspense></AccessRoute>
+            }
+          />
+        </Route>
+
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Router>
+  );
+}
+

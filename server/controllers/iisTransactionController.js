@@ -1,0 +1,92 @@
+import IISTransaction from '../models/IISTransaction.js';
+
+const MAX_IMPORT_ROWS = 15000;
+
+const parseRegex = (value) => new RegExp(String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+
+const toStoredTransaction = (row, userEmail) => ({
+  transactionKey: row.transactionKey || row.id,
+  transactionNo: row.transactionNo || '',
+  companyEmbId: row.companyEmbId || '',
+  companyName: row.companyName || '',
+  subject: row.subject || '',
+  type: row.type || '',
+  status: row.status || '',
+  senderName: row.senderName || '',
+  receiverName: row.receiverName || '',
+  senderEmployee: row.senderEmployee || null,
+  receiverEmployee: row.receiverEmployee || null,
+  dateStarted: row.dateStarted || '',
+  workingDays: Number(row.workingDays || 0),
+  dateLastActed: row.dateLastActed || '',
+  daysFromLastActed: Number(row.daysFromLastActed || 0),
+  actionTaken: row.actionTaken || '',
+  remarks: row.remarks || '',
+  sheetName: row.sheetName || '',
+  sourceFile: row.sourceFile || '',
+  uploadedAt: row.uploadedAt ? new Date(row.uploadedAt) : new Date(),
+  importedBy: userEmail || 'system'
+});
+
+export const getTransactions = async (req, res, next) => {
+  try {
+    const filter = {};
+    if (req.query.search) {
+      const regex = parseRegex(req.query.search);
+      filter.$or = [
+        { transactionNo: regex },
+        { companyName: regex },
+        { subject: regex },
+        { senderName: regex },
+        { receiverName: regex }
+      ];
+    }
+    if (req.query.type) filter.type = { $in: String(req.query.type).split(',').filter(Boolean) };
+    if (req.query.status) filter.status = { $in: String(req.query.status).split(',').filter(Boolean) };
+    if (req.query.receiver) filter.receiverName = parseRegex(req.query.receiver);
+    if (req.query.sender) filter.senderName = parseRegex(req.query.sender);
+
+    const limit = Math.min(50000, Math.max(1, parseInt(req.query.limit, 10) || 50000));
+    const rows = await IISTransaction.find(filter).sort({ updatedAt: -1 }).limit(limit).lean();
+    return res.json({ data: rows.map(({ transactionKey, ...row }) => ({ ...row, id: transactionKey, transactionKey })) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const importTransactions = async (req, res, next) => {
+  try {
+    const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
+    if (rows.length === 0) return res.status(400).json({ message: 'No transaction rows provided.' });
+    if (rows.length > MAX_IMPORT_ROWS) return res.status(400).json({ message: `Import is limited to ${MAX_IMPORT_ROWS.toLocaleString()} rows per upload.` });
+
+    const validRows = rows.filter((row) => row?.id || row?.transactionKey);
+    const keys = validRows.map((row) => row.transactionKey || row.id);
+    const existingKeys = new Set((await IISTransaction.find({ transactionKey: { $in: keys } }).select('transactionKey').lean()).map((row) => row.transactionKey));
+    const newRows = validRows.filter((row) => !existingKeys.has(row.transactionKey || row.id));
+
+    if (newRows.length > 0) {
+      await IISTransaction.insertMany(newRows.map((row) => toStoredTransaction(row, req.user?.email)), { ordered: false });
+    }
+
+    const storedRows = await IISTransaction.find({}).sort({ updatedAt: -1 }).limit(50000).lean();
+    return res.status(201).json({
+      parsed: rows.length,
+      inserted: newRows.length,
+      skipped: validRows.length - newRows.length,
+      total: storedRows.length,
+      data: storedRows.map(({ transactionKey, ...row }) => ({ ...row, id: transactionKey, transactionKey }))
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const clearTransactions = async (_req, res, next) => {
+  try {
+    const result = await IISTransaction.deleteMany({});
+    return res.json({ deleted: result.deletedCount || 0, message: 'IIS transaction data cleared.' });
+  } catch (error) {
+    return next(error);
+  }
+};
