@@ -135,10 +135,11 @@ function VerifyForm({ email, onBack }) {
 
 export default function AuthPage({ mode }) {
   const [loading, setLoading] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
   const [verifyState, setVerifyState] = useState(null); // { email } when verification needed
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { login, register } = useAuth();
+  const { login, loginGuest, register } = useAuth();
 
   const activeMode = verifyState ? 'verify' : mode;
   const copy = pageCopy[activeMode];
@@ -157,7 +158,6 @@ export default function AuthPage({ mode }) {
     try {
       if (mode === 'login') {
         await login(values);
-        await Swal.fire('Access granted', 'Your monitoring dashboard is ready.', 'success');
         navigate('/', { replace: true });
       }
 
@@ -199,6 +199,18 @@ export default function AuthPage({ mode }) {
       Swal.fire('Request failed', getApiMessage(error), 'error');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGuestLogin = async () => {
+    setGuestLoading(true);
+    try {
+      await loginGuest();
+      navigate('/', { replace: true });
+    } catch (error) {
+      Swal.fire('Guest sign in failed', getApiMessage(error), 'error');
+    } finally {
+      setGuestLoading(false);
     }
   };
 
@@ -281,6 +293,12 @@ export default function AuthPage({ mode }) {
                 {mode === 'forgot' && 'Send recovery code'}
                 {mode === 'reset' && 'Reset password'}
               </Button>
+
+              {mode === 'login' && (
+                <Button size="large" block icon={<UserOutlined />} loading={guestLoading} onClick={handleGuestLogin} className="guest-login-button">
+                  Continue as Guest
+                </Button>
+              )}
             </Form>
           )}
 

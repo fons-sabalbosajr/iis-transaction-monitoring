@@ -73,6 +73,7 @@ export const compactEmployee = (employee) => employee ? {
   _id: employee._id,
   embId: employee.embId,
   name: employee.name,
+  employeeType: employee.employeeType,
   division: employee.division,
   section: employee.section,
   status: employee.status
@@ -111,6 +112,15 @@ export const attachEmployeeMatches = (transaction, employees) => {
     senderEmployee: compactEmployee(findEmployeeByName(transaction.senderName, employeeIndex)),
     receiverEmployee: compactEmployee(findEmployeeByName(transaction.receiverName, employeeIndex))
   };
+};
+
+export const attachTransactionsEmployeeMatches = (transactions = [], employees = []) => {
+  const employeeIndex = buildEmployeeIndex(employees);
+  return transactions.map((transaction) => ({
+    ...transaction,
+    senderEmployee: transaction.senderEmployee || compactEmployee(findEmployeeByName(transaction.senderName, employeeIndex)),
+    receiverEmployee: transaction.receiverEmployee || compactEmployee(findEmployeeByName(transaction.receiverName, employeeIndex))
+  }));
 };
 
 export const statusColor = (status) => {
@@ -196,6 +206,16 @@ export const sortTransactions = (rows) => [...rows].sort((left, right) => {
   return rightTime - leftTime;
 });
 
+export const getTransactionThreadKey = (transaction = {}) => {
+  const normalizedNumber = normalizeName(transaction.transactionNo).replace(/\s+/g, '');
+  if (normalizedNumber) return `iis:${normalizedNumber}`;
+  return `fallback:${simpleHash([
+    normalizeName(transaction.receiverEmployee?._id || transaction.receiverName),
+    normalizeName(transaction.companyName),
+    normalizeName(transaction.subject)
+  ])}`;
+};
+
 export const buildReceiverGroups = (transactions) => {
   const groups = new Map();
   transactions.forEach((transaction) => {
@@ -214,7 +234,7 @@ export const buildReceiverGroups = (transactions) => {
   return [...groups.values()].map((group) => {
     const threadMap = new Map();
     group.transactions.forEach((transaction) => {
-      const threadKey = transaction.transactionNo || simpleHash([transaction.receiverName, transaction.subject]);
+      const threadKey = getTransactionThreadKey(transaction);
       if (!threadMap.has(threadKey)) threadMap.set(threadKey, { key: threadKey, records: [] });
       threadMap.get(threadKey).records.push(transaction);
     });

@@ -16,6 +16,7 @@ import {
 } from "@ant-design/icons";
 import {
   Alert,
+  Avatar,
   Badge,
   Button,
   Card,
@@ -33,7 +34,6 @@ import {
   Skeleton,
   Space,
   Table,
-  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -51,6 +51,8 @@ import * as XLSX from "xlsx";
 const { Title, Text } = Typography;
 const PERSONNEL_CACHE_KEY = "iis.personnel.rows";
 const HRPMS_SYNC_SESSION_KEY = "iis.personnel.hrpms.synced";
+let _personnelMemoryCache = null;
+let _personnelLoadRequest = null;
 
 /* ═══════════════════════════════════════════════════════════════════
    IIS SERVERS — local-storage persistence
@@ -151,6 +153,8 @@ const titleFromField = (field = '') => field
   .replace(/[._-]+/g, ' ')
   .replace(/\b\w/g, (char) => char.toUpperCase());
 
+const initialsFromName = (name = '') => name.split(' ').filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'I';
+
 function FieldGrid({ items }) {
   return (
     <div className="employee-field-grid">
@@ -187,64 +191,87 @@ function EmployeeDetailsModal({ open, loading, data, onClose }) {
     ['Remarks', 'remarks']
   ];
   const getRaw = (field) => formatEmployeeValue(rawMap?.[field]);
-  const tabItems = [
+  const additionalHrpmsRows = rawRows
+    .filter((row) => ![...coreHrpmsFields, ...assignmentFields].some(([, field]) => field === row.field))
+    .map((row) => ({ label: titleFromField(row.field), value: row.value }));
+  const conversationSections = [
     {
       key: 'profile',
-      label: 'Profile',
-      children: (
-        <FieldGrid items={[
-          { label: 'EMB ID No.', value: personnel?.embId },
-          { label: 'HRPMS ID', value: personnel?.hrpmsId },
-          { label: 'Name of Personnel', value: personnel?.name },
-          { label: 'Employee Type', value: personnel?.employeeType },
-          { label: 'Status', value: <Tag color={personnel?.status === 'Active' ? 'success' : 'red'}>{personnel?.status || '—'}</Tag> },
-          { label: 'Last Synced', value: personnel?.hrpmsSyncedAt ? new Date(personnel.hrpmsSyncedAt).toLocaleString() : '—' }
-        ]} />
-      )
+      speaker: 'IIS Account',
+      tone: 'primary',
+      items: [
+        { label: 'EMB ID No.', value: personnel?.embId },
+        { label: 'HRPMS ID', value: personnel?.hrpmsId },
+        { label: 'Name of Personnel', value: personnel?.name },
+        { label: 'Employee Type', value: personnel?.employeeType },
+        { label: 'Status', value: <Tag color={personnel?.status === 'Active' ? 'success' : 'red'}>{personnel?.status || '—'}</Tag> },
+        { label: 'Last Synced', value: personnel?.hrpmsSyncedAt ? new Date(personnel.hrpmsSyncedAt).toLocaleString() : '—' }
+      ]
     },
     {
       key: 'assignment',
-      label: 'Assignment',
-      children: (
-        <FieldGrid items={[
-          ...assignmentFields.map(([label, field]) => ({ label, value: getRaw(field) }))
-        ]} />
-      )
+      speaker: 'Assignment',
+      tone: 'accent',
+      items: assignmentFields.map(([label, field]) => ({ label, value: getRaw(field) }))
     },
     {
       key: 'hrpms',
-      label: 'HRPMS Record',
-      children: (
-        <FieldGrid items={[
-          ...coreHrpmsFields.map(([label, field]) => ({ label, value: getRaw(field) })),
-          ...rawRows
-            .filter((row) => ![...coreHrpmsFields, ...assignmentFields].some(([, field]) => field === row.field))
-            .map((row) => ({ label: titleFromField(row.field), value: row.value }))
-        ]} />
-      )
+      speaker: 'HRPMS Snapshot',
+      tone: 'muted',
+      items: [
+        ...coreHrpmsFields.map(([label, field]) => ({ label, value: getRaw(field) })),
+        ...additionalHrpmsRows
+      ]
     }
   ];
 
   return (
     <Modal
-      title={personnel?.name || 'Employee Information'}
+      title="IIS Account Details"
       open={open}
       onCancel={onClose}
       footer={<Button size="small" onClick={onClose}>Close</Button>}
-      width={760}
+      width={820}
+      className="employee-conversation-modal"
       destroyOnClose
     >
       {loading ? (
         <Skeleton active paragraph={{ rows: 8 }} />
       ) : (
         <Flex vertical gap={12} style={{ width: '100%' }}>
+          <div className="employee-conversation-hero">
+            <Avatar size={48} className="employee-conversation-avatar">{initialsFromName(personnel?.name)}</Avatar>
+            <div>
+              <Text strong className="employee-conversation-name">{personnel?.name || 'Employee Information'}</Text>
+              <div className="employee-conversation-meta">
+                <Tag color={personnel?.status === 'Active' ? 'success' : 'red'}>{personnel?.status || '—'}</Tag>
+                <Text type="secondary">{personnel?.embId || 'No EMB ID'}</Text>
+                <Text type="secondary">{personnel?.employeeType || 'No type'}</Text>
+              </div>
+            </div>
+          </div>
           <Alert
             type={data?.source === 'live' ? 'success' : 'info'}
             showIcon
             style={{ fontSize: 12 }}
             title={data?.source === 'live' ? 'Loaded from HRPMS database' : 'Showing last synced HRPMS record'}
           />
-          <Tabs size="small" items={tabItems} />
+          <div className="employee-conversation-feed">
+            {conversationSections.map((section, index) => (
+              <motion.div
+                className={`employee-conversation-row employee-conversation-row-${section.tone}`}
+                key={section.key}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: index * 0.05 }}
+              >
+                <div className="employee-conversation-speaker">{section.speaker}</div>
+                <div className="employee-conversation-bubble">
+                  <FieldGrid items={section.items} />
+                </div>
+              </motion.div>
+            ))}
+          </div>
         </Flex>
       )}
     </Modal>
@@ -1165,22 +1192,35 @@ function PersonnelTab() {
     let cachedRows = null;
     try {
       const alreadySynced = await secureSessionStorage.getItem(HRPMS_SYNC_SESSION_KEY).catch(() => false);
-      cachedRows = await secureSessionStorage.getItem(PERSONNEL_CACHE_KEY).catch(() => null);
+      cachedRows = _personnelMemoryCache || await secureSessionStorage.getItem(PERSONNEL_CACHE_KEY).catch(() => null);
       if (!forceRefresh && Array.isArray(cachedRows) && (!syncFirst || alreadySynced)) {
         setData(cachedRows);
         return;
       }
+      if (!forceRefresh && Array.isArray(cachedRows)) {
+        setData(cachedRows);
+        setLoading(false);
+      }
       if (syncFirst && canSyncHrpms && !alreadySynced) {
         try {
+          setSyncing(true);
           await personnelApi.syncFromHRPMS();
           await secureSessionStorage.setItem(HRPMS_SYNC_SESSION_KEY, true);
         } catch (err) {
           messageApi.warning(err?.response?.data?.message || "Using last synced HRPMS records");
+        } finally {
+          setSyncing(false);
         }
       }
-      const res = await personnelApi.getAll();
+      if (!_personnelLoadRequest) {
+        _personnelLoadRequest = personnelApi.getAll().finally(() => {
+          _personnelLoadRequest = null;
+        });
+      }
+      const res = await _personnelLoadRequest;
       const rows = [...(res.data.data || [])].sort((a, b) => (a.embId || '').localeCompare(b.embId || '', undefined, { numeric: true }));
       setData(rows);
+      _personnelMemoryCache = rows;
       secureSessionStorage.setItem(PERSONNEL_CACHE_KEY, rows).catch(() => {});
     } catch (err) {
       if (Array.isArray(cachedRows)) {
@@ -1207,6 +1247,7 @@ function PersonnelTab() {
     try {
       const res = await personnelApi.syncFromHRPMS();
       await secureSessionStorage.setItem(HRPMS_SYNC_SESSION_KEY, true);
+      _personnelMemoryCache = null;
       secureSessionStorage.removeItem(PERSONNEL_CACHE_KEY);
       messageApi.success(
         `Sync complete — ${res.data.synced} new, ${res.data.updated} updated`,
@@ -1456,6 +1497,7 @@ function PersonnelTab() {
           <Skeleton active paragraph={{ rows: 8 }} />
         ) : (
           <Table
+            className="iis-accounts-table"
             dataSource={filtered}
             columns={columns}
             rowKey="_id"

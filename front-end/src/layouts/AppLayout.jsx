@@ -1,4 +1,5 @@
 import {
+  BarChartOutlined,
   BellOutlined,
   CloudServerOutlined,
   CodeOutlined,
@@ -10,9 +11,9 @@ import {
   MoonOutlined,
   SettingOutlined,
   SunOutlined,
-  TableOutlined,
   UploadOutlined,
   UserOutlined,
+  UserSwitchOutlined,
   WarningOutlined
 } from '@ant-design/icons';
 import { Avatar, Badge, Button, Dropdown, Grid, Layout, Menu, Tooltip, Typography } from 'antd';
@@ -43,10 +44,15 @@ export default function AppLayout() {
   const isMobile = !screens.md;
   const location = useLocation();
   const navigate = useNavigate();
+  const canUploadTransactions = canEdit(user, 'iis_transactions_upload');
+  const canViewSettings = hasAccess(user, 'page_settings');
+  const canCheckHrpms = canEdit(user, 'iis_personnel_sync');
+  const isGuestUser = user?.role === 'guest';
 
   // One-time HRPMS connection check on mount
   useEffect(() => {
     const refreshNotifications = () => listAppNotifications().then(setSysNotifs).catch(() => {});
+    if (!canCheckHrpms) return undefined;
     refreshNotifications();
     personnelApi.getHrpmsStatus()
       .then((res) => {
@@ -60,7 +66,9 @@ export default function AppLayout() {
       .catch(() => {}); // silent if API unreachable
     window.addEventListener('embr3:notifications-changed', refreshNotifications);
     return () => window.removeEventListener('embr3:notifications-changed', refreshNotifications);
-  }, []);
+  }, [canCheckHrpms]);
+
+  const [openMenuKeys, setOpenMenuKeys] = useState([]);
 
   const notificationMenuItems = useMemo(() => {
     if (sysNotifs.length === 0) {
@@ -80,7 +88,6 @@ export default function AppLayout() {
   }, [sysNotifs]);
 
   const unreadCount = sysNotifs.filter((item) => !item.read).length;
-  const canUploadTransactions = canEdit(user, 'iis_transactions_upload');
 
   const selectedKey = useMemo(() => {
     const path = location.pathname;
@@ -88,7 +95,36 @@ export default function AppLayout() {
     return path;
   }, [location.pathname]);
 
+  useEffect(() => {
+    if (collapsed) {
+      setOpenMenuKeys([]);
+      return;
+    }
+    if (selectedKey.startsWith('/iis-')) setOpenMenuKeys(['iis']);
+  }, [collapsed, selectedKey]);
+
   const menuItems = useMemo(() => {
+    const iisChildren = [
+      {
+        key: '/iis-monitoring',
+        accessKey: 'page_table_manager',
+        icon: <BarChartOutlined />,
+        label: <Link to="/iis-monitoring">Monitoring</Link>
+      },
+      {
+        key: '/iis-transactions',
+        accessKey: 'page_iis_transactions',
+        icon: <FileTextOutlined />,
+        label: <Link to="/iis-transactions">Transactions</Link>
+      },
+      {
+        key: '/iis-accounts',
+        accessKey: 'page_iis_accounts',
+        icon: <UserSwitchOutlined />,
+        label: <Link to="/iis-accounts">Accounts</Link>
+      }
+    ].filter((item) => hasAccess(user, item.accessKey));
+
     const items = [
       {
         key: '/',
@@ -96,23 +132,11 @@ export default function AppLayout() {
         icon: <DashboardOutlined />,
         label: <Link to="/">Dashboard</Link>
       },
-      {
-        key: '/table-manager',
-        accessKey: 'page_table_manager',
-        icon: <TableOutlined />,
-        label: <Link to="/table-manager">Table Manager</Link>
-      },
-      {
-        key: '/iis-accounts',
-        accessKey: 'page_iis_accounts',
+      iisChildren.length > 0 && {
+        key: 'iis',
         icon: <CloudServerOutlined />,
-        label: <Link to="/iis-accounts">IIS Accounts</Link>
-      },
-      {
-        key: '/iis-transactions',
-        accessKey: 'page_iis_transactions',
-        icon: <FileTextOutlined />,
-        label: <Link to="/iis-transactions">IIS Transactions</Link>
+        label: 'IIS Data Management',
+        children: iisChildren
       },
       {
         key: '/settings',
@@ -128,7 +152,7 @@ export default function AppLayout() {
       }
     ];
 
-    return items.filter((item) => hasAccess(user, item.accessKey));
+    return items.filter((item) => item && (!item.accessKey || hasAccess(user, item.accessKey)));
   }, [user]);
 
   const userMenuItems = useMemo(() => [
@@ -144,13 +168,13 @@ export default function AppLayout() {
       disabled: true
     },
     { type: 'divider' },
-    {
+    !isGuestUser && {
       key: 'view-profile',
       icon: <UserOutlined />,
       label: 'View Profile',
       onClick: () => setProfileOpen(true)
     },
-    {
+    canViewSettings && {
       key: 'settings',
       icon: <SettingOutlined />,
       label: 'Settings',
@@ -164,7 +188,7 @@ export default function AppLayout() {
       danger: true,
       onClick: logout
     }
-  ], [user, navigate, logout]);
+  ].filter(Boolean), [canViewSettings, isGuestUser, user, navigate, logout]);
 
   return (
     <Layout className="dashboard-shell">
@@ -206,6 +230,8 @@ export default function AppLayout() {
           theme="dark"
           mode="inline"
           selectedKeys={[selectedKey]}
+          openKeys={openMenuKeys}
+          onOpenChange={setOpenMenuKeys}
           items={menuItems}
           className="dashboard-menu"
         />
@@ -234,7 +260,7 @@ export default function AppLayout() {
                 aria-label="Toggle theme"
               />
             </Tooltip>
-            <Badge count={unreadCount} size="small">
+            {!isGuestUser && <Badge count={unreadCount} size="small">
               <Dropdown
                 trigger={['click']}
                 placement="bottomRight"
@@ -245,7 +271,7 @@ export default function AppLayout() {
               >
                 <Button shape="circle" icon={<BellOutlined />} aria-label="Notifications" />
               </Dropdown>
-            </Badge>
+            </Badge>}
             <Dropdown menu={{ items: userMenuItems }} trigger={['click']} placement="bottomRight">
               <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.95 }} style={{ cursor: 'pointer' }}>
                 <Avatar

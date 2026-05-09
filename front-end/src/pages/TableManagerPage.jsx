@@ -1,118 +1,1125 @@
 import {
-  CloudServerOutlined,
-  DeleteOutlined,
-  EditOutlined,
-  PlusOutlined,
+  ClockCircleOutlined,
+  DatabaseOutlined,
+  EyeOutlined,
+  FieldTimeOutlined,
+  FilterOutlined,
+  IdcardOutlined,
   ReloadOutlined,
-  SearchOutlined
-} from '@ant-design/icons';
-import { Button, Card, Input, Space, Table, Tag, Typography } from 'antd';
-import { useMemo, useState } from 'react';
-import { useAuth } from '../context/useAuth.js';
-import { canDelete, canEdit } from '../utils/accessPolicy.js';
+  SearchOutlined,
+  TeamOutlined,
+  UserOutlined,
+} from "@ant-design/icons";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  Col,
+  Collapse,
+  Descriptions,
+  Divider,
+  Empty,
+  Input,
+  Modal,
+  Pagination,
+  Row,
+  Select,
+  Skeleton,
+  Space,
+  Spin,
+  Statistic,
+  Table,
+  Tabs,
+  Tag,
+  Tooltip,
+  Typography,
+  message,
+} from "antd";
+import { motion } from "framer-motion";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuth } from "../context/useAuth.js";
+import { getApiMessage, monitoringApi, personnelApi, transactionApi } from "../services/api.js";
+import { hasAccess } from "../utils/accessPolicy.js";
+import {
+  formatMonitoringDate,
+  getLatestPendingEntry,
+} from "../utils/iisMonitoringSummary.js";
+import { buildReceiverGroups, formatDateTime, initials, normalizeName, statusColor, typeColor } from "../utils/iisTransactions.js";
 
-const { Title, Text } = Typography;
+const { Text, Title } = Typography;
 
-const MOCK_TABLES = [
-  { key: 1, name: 'IIS_Transactions_2024', size: '4.2 GB', records: 1840293, status: 'Active', lastSync: '2 min ago' },
-  { key: 2, name: 'IIS_ErrorLog_Archive', size: '980 MB', records: 248192, status: 'Active', lastSync: '5 min ago' },
-  { key: 3, name: 'AppPool_Metrics', size: '620 MB', records: 92410, status: 'Active', lastSync: '1 min ago' },
-  { key: 4, name: 'Auth_Audit_Log', size: '210 MB', records: 31245, status: 'Archived', lastSync: '2 days ago' },
-  { key: 5, name: 'Performance_Snapshots', size: '1.1 GB', records: 512000, status: 'Active', lastSync: '8 min ago' }
+let _monitoringCache = null;
+let _monitoringRequest = null;
+
+const AVATAR_COLORS = [
+  "#1677ff",
+  "#0891b2",
+  "#10b981",
+  "#f59e0b",
+  "#e11d48",
+  "#7c3aed",
+  "#0f766e",
+  "#db2777",
 ];
-
-export default function TableManagerPage() {
-  const [search, setSearch] = useState('');
-  const { user } = useAuth();
-  const canEditTables = canEdit(user, 'page_table_manager');
-  const canDeleteTables = canDelete(user, 'page_table_manager');
-
-  const filtered = useMemo(
-    () => MOCK_TABLES.filter((t) => t.name.toLowerCase().includes(search.toLowerCase())),
-    [search]
+const colorFromName = (name = "") => {
+  const score = [...name].reduce(
+    (total, char) => total + char.charCodeAt(0),
+    0,
   );
+  return AVATAR_COLORS[score % AVATAR_COLORS.length];
+};
 
-  const columns = [
-    {
-      title: 'Table Name',
-      dataIndex: 'name',
-      key: 'name',
-      render: (v) => <Text code>{v}</Text>
-    },
-    { title: 'Size', dataIndex: 'size', key: 'size' },
-    {
-      title: 'Records',
-      dataIndex: 'records',
-      key: 'records',
-      render: (v) => v.toLocaleString()
-    },
-    {
-      title: 'Status',
-      dataIndex: 'status',
-      key: 'status',
-      render: (v) => <Tag color={v === 'Active' ? 'green' : 'default'}>{v}</Tag>
-    },
-    { title: 'Last Sync', dataIndex: 'lastSync', key: 'lastSync', responsive: ['md'] },
-    canEditTables && {
-      title: 'Actions',
-      key: 'actions',
-      render: () => (
-        <Space>
-          <Button size="small" icon={<EditOutlined />}>Edit</Button>
-          {canDeleteTables && <Button size="small" icon={<DeleteOutlined />} danger>Drop</Button>}
-        </Space>
-      )
-    }
+const toNumber = (value) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+};
+
+const countColor = (count) =>
+  count <= 0
+    ? "#8c8c8c"
+    : count <= 5
+      ? "#52c41a"
+      : count <= 20
+        ? "#fa8c16"
+        : "#ff4d4f";
+const avgDaysColor = (days) =>
+  days <= 7 ? "success" : days <= 30 ? "warning" : "error";
+
+const formatMDY = (isoDate) => {
+  if (!isoDate) return '';
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return '';
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${m}/${dd}/${d.getUTCFullYear()}`;
+};
+
+const formatAvgDays = (value) => {
+  const total = toNumber(value);
+  if (total === 0) return '0d';
+  const days = Math.floor(total);
+  const hours = Math.round((total - days) * 24);
+  if (days === 0) return `${hours}h`;
+  if (hours === 0) return `${days}d`;
+  return `${days}d ${hours}h`;
+};
+
+const DIVISION_MAP = {
+  fad:  'Finance and Administrative Division',
+  emed: 'Environmental Management and Enforcement Division',
+  cpd:  'Community Programs Division',
+  ord:  'Operations Research Division',
+};
+
+const expandDivision = (value = '') => {
+  const key = String(value).toLowerCase().trim();
+  return DIVISION_MAP[key] || value;
+};
+
+const normalizeIdentity = (value = "") =>
+  String(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+
+const readPath = (source, path) =>
+  path.split(".").reduce((current, part) => {
+    if (!current || typeof current !== "object") return undefined;
+    if (current[part] !== undefined) return current[part];
+    const normalizedPart = normalizeIdentity(part);
+    const matchedKey = Object.keys(current).find(
+      (key) => normalizeIdentity(key) === normalizedPart,
+    );
+    return matchedKey ? current[matchedKey] : undefined;
+  }, source);
+
+const readFirst = (source, paths) => {
+  for (const path of paths) {
+    const value = readPath(source, path);
+    if (value !== undefined && value !== null && String(value).trim() !== "")
+      return String(value).trim();
+  }
+  return "";
+};
+
+const personnelIdentityValues = (employee = {}) =>
+  [
+    employee.embId,
+    employee.hrpmsId,
+    employee.name,
+    readFirst(employee.hrpmsData, [
+      "_id",
+      "empId",
+      "empNo",
+      "employeeId",
+      "employee_id",
+      "idNo",
+      "iisTransactionNo",
+    ]),
+    readFirst(employee.hrpmsData, [
+      "name",
+      "fullName",
+      "full_name",
+      "employeeName",
+      "employee_name",
+    ]),
   ].filter(Boolean);
 
+const buildPersonnelIndex = (personnel = []) =>
+  personnel.map((employee) => {
+    const identityValues = personnelIdentityValues(employee);
+    const normalizedName = normalizeName(employee.name);
+    return {
+      employee,
+      identityKeys: identityValues.map(normalizeIdentity).filter(Boolean),
+      normalizedNames: identityValues.map(normalizeName).filter(Boolean),
+      tokens: normalizedName.split(" ").filter((token) => token.length > 1),
+    };
+  });
+
+const findPersonnelMatch = (row, personnelIndex) => {
+  const rowIdentityKeys = [
+    row.embId,
+    row.hrpmsId,
+    row.employeeId,
+    row.employeeName,
+  ]
+    .map(normalizeIdentity)
+    .filter(Boolean);
+  const identityMatch = personnelIndex.find((entry) =>
+    rowIdentityKeys.some((key) => entry.identityKeys.includes(key)),
+  );
+  if (identityMatch) return identityMatch.employee;
+
+  const normalizedName = normalizeName(row.employeeName);
+  const exactNameMatch = personnelIndex.find((entry) =>
+    entry.normalizedNames.includes(normalizedName),
+  );
+  if (exactNameMatch) return exactNameMatch.employee;
+
+  const rowTokens = normalizedName
+    .split(" ")
+    .filter((token) => token.length > 1);
+  if (rowTokens.length === 0) return null;
+
+  let best = null;
+  let bestScore = 0;
+  personnelIndex.forEach((entry) => {
+    const matched = rowTokens.filter((token) =>
+      entry.tokens.includes(token),
+    ).length;
+    const score =
+      matched / Math.max(rowTokens.length, entry.tokens.length || 1);
+    if (score > bestScore) {
+      best = entry.employee;
+      bestScore = score;
+    }
+  });
+  return bestScore >= 0.58 ? best : null;
+};
+
+const enrichRows = (rows, personnel) => {
+  const personnelIndex = buildPersonnelIndex(personnel);
+  return (rows || []).map((row) => {
+    const employee = findPersonnelMatch(row, personnelIndex);
+    const latest = getLatestPendingEntry(row);
+    return {
+      ...row,
+      key: row.summaryKey || normalizeName(row.employeeName),
+      embId: employee?.embId || row.embId || "",
+      employeeType: employee?.employeeType || row.employeeType || "",
+      division: employee?.division || row.division || "",
+      section: employee?.section || row.section || "",
+      matchedPersonnel: Boolean(employee),
+      latestPendingDate: row.latestPendingDate || latest?.date || null,
+      latestPendingLabel:
+        row.latestPendingLabel ||
+        latest?.label ||
+        formatMonitoringDate(latest?.date),
+      latestPendingCount: row.latestPendingCount ?? latest?.count ?? 0,
+      averageDaysFromLastActed: toNumber(row.averageDaysFromLastActed),
+    };
+  });
+};
+
+function DetailThreadList({ threads }) {
+  const [page, setPage] = useState(1);
+  const pageSize = 6;
+  const start = (page - 1) * pageSize;
+  const paged = threads.slice(start, start + pageSize);
+
+  const collapseItems = paged.map((thread) => {
+    const senderName =
+      thread.latest?.senderEmployee?.name ||
+      thread.latest?.senderName ||
+      'Unknown Sender';
+    const txnNo = thread.latest?.transactionNo;
+    const subject = thread.latest?.subject;
+    return {
+      key: thread.key,
+      label: (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+          <Avatar
+            size={26}
+            style={{ background: colorFromName(senderName), fontSize: 10, flexShrink: 0 }}
+          >
+            {initials(senderName)}
+          </Avatar>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <Space size={4} wrap>
+              {txnNo && (
+                <Text code style={{ fontSize: 10 }}>{txnNo}</Text>
+              )}
+              <Text strong style={{ fontSize: 11 }}>{senderName}</Text>
+              {thread.latest?.type && (
+                <Tag color={typeColor(thread.latest.type)} style={{ fontSize: 9, margin: 0, lineHeight: '16px' }}>
+                  {thread.latest.type}
+                </Tag>
+              )}
+              {thread.latest?.status && (
+                <Tag color={statusColor(thread.latest.status)} style={{ fontSize: 9, margin: 0, lineHeight: '16px' }}>
+                  {thread.latest.status}
+                </Tag>
+              )}
+            </Space>
+            {subject && (
+              <Text type="secondary" style={{ fontSize: 10, display: 'block', marginTop: 1 }}>
+                {subject}
+              </Text>
+            )}
+          </div>
+          <div style={{ flexShrink: 0, textAlign: 'right' }}>
+            <Badge
+              count={thread.records.length}
+              style={{ background: colorFromName(senderName), fontSize: 10 }}
+            />
+            <Text type="secondary" style={{ fontSize: 9, display: 'block', marginTop: 2 }}>
+              {formatDateTime(thread.latest?.dateLastActed || thread.latest?.dateStarted)}
+            </Text>
+          </div>
+        </div>
+      ),
+      children: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {thread.records.map((record, idx) => (
+            <div
+              key={record.transactionKey || idx}
+              style={{
+                paddingLeft: 12,
+                borderLeft: '2px solid #e8e8e8',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+              }}
+            >
+              <Space size={4} wrap>
+                {record.transactionNo && (
+                  <Text code style={{ fontSize: 9 }}>{record.transactionNo}</Text>
+                )}
+                {record.type && (
+                  <Tag color={typeColor(record.type)} style={{ fontSize: 9, margin: 0, lineHeight: '14px' }}>
+                    {record.type}
+                  </Tag>
+                )}
+                {record.status && (
+                  <Tag color={statusColor(record.status)} style={{ fontSize: 9, margin: 0, lineHeight: '14px' }}>
+                    {record.status}
+                  </Tag>
+                )}
+                <Text type="secondary" style={{ fontSize: 9, marginLeft: 'auto' }}>
+                  {formatDateTime(record.dateLastActed || record.dateStarted)}
+                </Text>
+              </Space>
+              {record.actionTaken && (
+                <Text style={{ fontSize: 10 }}>{record.actionTaken}</Text>
+              )}
+              {record.remarks && (
+                <Text type="secondary" style={{ fontSize: 10, fontStyle: 'italic' }}>
+                  Remarks: {record.remarks}
+                </Text>
+              )}
+              {!record.actionTaken && !record.remarks && record.subject && (
+                <Text style={{ fontSize: 10 }}>{record.subject}</Text>
+              )}
+            </div>
+          ))}
+        </div>
+      ),
+    };
+  });
+
   return (
-    <div className="page-container">
-      <div className="page-header">
-        <div>
-          <Title level={3} style={{ margin: 0 }}>Table Manager</Title>
-          <Text type="secondary">Manage IIS transaction datasets and table configurations</Text>
-        </div>
-        {canEditTables && <Button type="primary" icon={<PlusOutlined />}>New Table</Button>}
-      </div>
-
-      <Card>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-          <Input
-            prefix={<SearchOutlined />}
-            placeholder="Search tables..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ width: 260 }}
-            allowClear
-          />
-          <Button icon={<ReloadOutlined />}>Refresh</Button>
-        </div>
-
-        <Table
-          dataSource={filtered}
-          columns={columns}
-          pagination={{ pageSize: 10 }}
-          scroll={{ x: 640 }}
-          size="middle"
+    <>
+      <Collapse ghost size="small" items={collapseItems} className="monitoring-detail-thread-collapse" />
+      {threads.length > pageSize && (
+        <Pagination
+          size="small"
+          current={page}
+          pageSize={pageSize}
+          total={threads.length}
+          onChange={setPage}
+          style={{ marginTop: 10, textAlign: 'right' }}
+          showTotal={(t) => `${t} thread${t === 1 ? '' : 's'}`}
         />
-      </Card>
-
-      <Card style={{ marginTop: 16 }} title="Summary">
-        <Space size="large" wrap>
-          <Statistic label="Total Tables" value={MOCK_TABLES.length} />
-          <Statistic label="Active" value={MOCK_TABLES.filter((t) => t.status === 'Active').length} />
-          <Statistic label="Archived" value={MOCK_TABLES.filter((t) => t.status === 'Archived').length} />
-        </Space>
-      </Card>
-    </div>
+      )}
+    </>
   );
 }
 
-function Statistic({ label, value }) {
+export default function TableManagerPage() {
+  const [messageApi, contextHolder] = message.useMessage();
+  const { user } = useAuth();
+  const [rows, setRows] = useState(() => _monitoringCache || []);
+  const [loading, setLoading] = useState(!_monitoringCache);
+  const [search, setSearch] = useState("");
+  const [employeeTypeFilter, setEmployeeTypeFilter] = useState([]);
+  const [divisionFilter, setDivisionFilter] = useState([]);
+  const [sectionFilter, setSectionFilter] = useState([]);
+  const [pagination, setPagination] = useState({ current: 1, pageSize: 20 });
+  const [detailRow, setDetailRow] = useState(null);
+  const [detailTxns, setDetailTxns] = useState([]);
+  const [detailTxnLoading, setDetailTxnLoading] = useState(false);
+  const [detailActiveTab, setDetailActiveTab] = useState('profile');
+  const canViewTransactionDetails = hasAccess(user, 'iis_transactions_details');
+
+  const loadData = useCallback(
+    async (event) => {
+      const eventRows = Array.isArray(event?.detail?.rows)
+        ? event.detail.rows
+        : null;
+      if (!event && _monitoringCache) {
+        setRows(_monitoringCache);
+        setLoading(false);
+        return;
+      }
+
+      if (eventRows) {
+        _monitoringRequest = null;
+      }
+
+      setLoading(true);
+      try {
+        if (!_monitoringRequest) {
+          _monitoringRequest = Promise.all([
+            eventRows
+              ? Promise.resolve({ data: { data: eventRows } })
+              : monitoringApi.getAll(),
+            personnelApi.getAll(),
+          ]).finally(() => {
+            _monitoringRequest = null;
+          });
+        }
+        const [summaryRes, personnelRes] = await _monitoringRequest;
+        const enriched = enrichRows(
+          summaryRes.data.data || [],
+          personnelRes.data.data || [],
+        );
+        _monitoringCache = enriched;
+        setRows(enriched);
+      } catch (error) {
+        if (_monitoringCache) {
+          setRows(_monitoringCache);
+          messageApi.warning("Showing cached IIS monitoring data while the server refresh is unavailable.");
+        } else {
+          messageApi.error(
+            getApiMessage(error, "Failed to load IIS monitoring data."),
+          );
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [messageApi],
+  );
+
+  const openDetail = useCallback(async (row) => {
+    setDetailRow(row);
+    setDetailActiveTab('profile');
+    if (!canViewTransactionDetails) {
+      setDetailTxns([]);
+      setDetailTxnLoading(false);
+      return;
+    }
+    setDetailTxnLoading(true);
+    setDetailTxns([]);
+    try {
+      const res = await transactionApi.getAll({ search: row.employeeName, limit: 500 });
+      setDetailTxns(res.data.data || []);
+    } catch {
+      setDetailTxns([]);
+    } finally {
+      setDetailTxnLoading(false);
+    }
+  }, [canViewTransactionDetails]);
+
+  const detailThreads = useMemo(
+    () => buildReceiverGroups(detailTxns).flatMap((g) => g.threads),
+    [detailTxns],
+  );
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    window.addEventListener("embr3:iis-monitoring-summary-changed", loadData);
+    return () =>
+      window.removeEventListener(
+        "embr3:iis-monitoring-summary-changed",
+        loadData,
+      );
+  }, [loadData]);
+
+  const dateColumns = useMemo(() => {
+    const dates = new Map();
+    rows.forEach((row) => {
+      (row.pendingHistory || []).forEach((entry) => {
+        if (!entry.date) return;
+        const key = new Date(entry.date).toISOString();
+        dates.set(key, entry.label || formatMonitoringDate(entry.date));
+      });
+    });
+    return [...dates.entries()]
+      .map(([date, label]) => ({ date, label }))
+      .sort((left, right) => new Date(left.date) - new Date(right.date))
+      .filter(({ date }) =>
+        rows.some((row) =>
+          (row.pendingHistory || []).some(
+            (entry) =>
+              entry.date &&
+              new Date(entry.date).toISOString() === date &&
+              entry.count !== null &&
+              entry.count !== undefined,
+          ),
+        ),
+      );
+  }, [rows]);
+
+  useEffect(() => {
+    setPagination((prev) => ({ ...prev, current: 1 }));
+  }, [divisionFilter, employeeTypeFilter, search, sectionFilter]);
+
+  const filterOptions = useMemo(
+    () => ({
+      types: [
+        ...new Set(rows.map((row) => row.employeeType).filter(Boolean)),
+      ].sort(),
+      divisions: [
+        ...new Set(rows.map((row) => row.division).filter(Boolean)),
+      ].sort(),
+      sections: [
+        ...new Set(rows.map((row) => row.section).filter(Boolean)),
+      ].sort(),
+    }),
+    [rows],
+  );
+
+  const filteredRows = useMemo(
+    () =>
+      rows.filter((row) => {
+        const query = normalizeName(search);
+        if (query) {
+          const haystack = normalizeName(
+            [
+              row.embId,
+              row.employeeName,
+              row.employeeType,
+              row.division,
+              row.section,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          );
+          if (!haystack.includes(query)) return false;
+        }
+        if (
+          employeeTypeFilter.length &&
+          !employeeTypeFilter.includes(row.employeeType)
+        )
+          return false;
+        if (divisionFilter.length && !divisionFilter.includes(row.division))
+          return false;
+        if (sectionFilter.length && !sectionFilter.includes(row.section))
+          return false;
+        return true;
+      }),
+    [divisionFilter, employeeTypeFilter, rows, search, sectionFilter],
+  );
+
+  const stats = useMemo(() => {
+    const totalPending = rows.reduce(
+      (sum, row) => sum + toNumber(row.latestPendingCount),
+      0,
+    );
+    const avgDays = rows.length
+      ? rows.reduce(
+          (sum, row) => sum + toNumber(row.averageDaysFromLastActed),
+          0,
+        ) / rows.length
+      : 0;
+    return {
+      personnel: rows.length,
+      totalPending,
+      withPending: rows.filter((row) => toNumber(row.latestPendingCount) > 0)
+        .length,
+      avgDays: Number(avgDays.toFixed(1)),
+    };
+  }, [rows]);
+
+  const dateColumnWidth = 80;
+  const baseTableWidth = 260 + 120;
+  const latestDateIso = dateColumns.length > 0 ? dateColumns[dateColumns.length - 1].date : null;
+  const scrollX = baseTableWidth + dateColumns.length * dateColumnWidth + 68;
+
+  const columns = [
+    {
+      title: 'Personnel',
+      key: 'personnel',
+      width: 260,
+      fixed: 'left',
+      sorter: (left, right) => left.employeeName.localeCompare(right.employeeName),
+      render: (_, row) => (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+          <Avatar
+            size={30}
+            style={{
+              background: colorFromName(row.employeeName),
+              fontSize: 11,
+              flexShrink: 0,
+              marginTop: 1,
+            }}
+          >
+            {initials(row.employeeName)}
+          </Avatar>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+              <Text strong style={{ fontSize: 12, lineHeight: 1.35, wordBreak: 'break-word' }}>
+                {row.employeeName}
+              </Text>
+              {row.employeeType && (
+                <Tag
+                  color={/cos/i.test(row.employeeType) ? 'orange' : 'blue'}
+                  style={{ fontSize: 9, margin: 0, padding: '0 4px', lineHeight: '16px' }}
+                >
+                  {row.employeeType}
+                </Tag>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 2, flexWrap: 'wrap' }}>
+              {row.embId ? (
+                <Text code style={{ fontSize: 9, padding: '0 3px' }}>
+                  {row.embId}
+                </Text>
+              ) : (
+                <Tooltip title={row.matchedPersonnel ? 'No EMB ID recorded' : 'No match found'}>
+                  <Tag color="orange" style={{ fontSize: 9, margin: 0, lineHeight: '14px', padding: '0 4px' }}>
+                    Unmatched
+                  </Tag>
+                </Tooltip>
+              )}
+              {(row.division || row.section) && (
+                <Text type="secondary" style={{ fontSize: 10 }}>
+                  {[expandDivision(row.division), row.section].filter(Boolean).join(' \u00b7 ')}
+                </Text>
+              )}
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    ...dateColumns.map((column) => {
+      const isLatestCol = column.date === latestDateIso;
+      return {
+        title: (
+          <Tooltip title={`Pending count on ${formatMDY(column.date)}`}>
+            <span className={isLatestCol ? 'monitoring-latest-heading' : undefined}>
+              {formatMDY(column.date)}
+            </span>
+          </Tooltip>
+        ),
+        key: column.date,
+        width: dateColumnWidth,
+        align: "center",
+        className: isLatestCol ? 'monitoring-latest-col' : '',
+        sorter: (left, right) => {
+          const leftEntry = (left.pendingHistory || []).find(
+            (item) => new Date(item.date).toISOString() === column.date,
+          );
+          const rightEntry = (right.pendingHistory || []).find(
+            (item) => new Date(item.date).toISOString() === column.date,
+          );
+          return toNumber(leftEntry?.count) - toNumber(rightEntry?.count);
+        },
+        render: (_, row) => {
+          const entry = (row.pendingHistory || []).find(
+            (item) => new Date(item.date).toISOString() === column.date,
+          );
+          const count = entry?.count ?? null;
+          const isLatest =
+            row.latestPendingDate &&
+            new Date(row.latestPendingDate).toISOString() === column.date;
+          if (count === null)
+            return (
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                -
+              </Text>
+            );
+          return isLatest ? (
+            <Badge
+              count={toNumber(count)}
+              overflowCount={Number.MAX_SAFE_INTEGER}
+              showZero
+              style={{ backgroundColor: countColor(toNumber(count)), fontSize: 13 }}
+            />
+          ) : (
+            <Text
+              strong
+              style={{ color: countColor(toNumber(count)), fontSize: 14 }}
+            >
+              {count}
+            </Text>
+          );
+        },
+      };
+    }),
+    {
+      title: (
+        <Space size={5}>
+          <FieldTimeOutlined />
+          Average Days
+        </Space>
+      ),
+      dataIndex: "averageDaysFromLastActed",
+      key: "averageDaysFromLastActed",
+      width: 120,
+      //fixed: "right",
+      sorter: (left, right) =>
+        toNumber(left.averageDaysFromLastActed) -
+        toNumber(right.averageDaysFromLastActed),
+      render: (value) => (
+        <Tag
+          color={avgDaysColor(toNumber(value))}
+          style={{ fontSize: 13, fontWeight: 700 }}
+        >
+          {formatAvgDays(value)}
+        </Tag>
+      ),
+    },
+    {
+      title: '',
+      key: 'action',
+      width: 68,
+      //fixed: 'right',
+      align: 'center',
+      render: (_, row) => (
+        <Button
+          type="text"
+          size="small"
+          icon={<EyeOutlined />}
+          onClick={() => openDetail(row)}
+          title="View"
+        />
+      ),
+    },
+  ];
+
+  const resetFilters = () => {
+    setSearch("");
+    setEmployeeTypeFilter([]);
+    setDivisionFilter([]);
+    setSectionFilter([]);
+  };
+
   return (
-    <div style={{ textAlign: 'center' }}>
-      <div style={{ fontSize: 28, fontWeight: 700 }}>{value}</div>
-      <div style={{ opacity: 0.6 }}>{label}</div>
-    </div>
+    <motion.div
+      className="page-container iis-monitoring-page"
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.3 }}
+    >
+      {contextHolder}
+      <div className="page-header">
+        <div>
+          <Title level={4} style={{ margin: 0, fontSize: 16 }}>
+            IIS Transaction Monitoring Table
+          </Title>
+          {/* <Text type="secondary" style={{ fontSize: 12 }}>
+            Weekly pending IIS transactions and timeliness summary by personnel
+          </Text> */}
+        </div>
+        <Button
+          icon={<ReloadOutlined />}
+          loading={loading}
+          onClick={() => {
+            _monitoringCache = null;
+            loadData({ detail: {} });
+          }}
+        >
+          Reload
+        </Button>
+      </div>
+
+      <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
+        {[
+          {
+            title: "Personnel",
+            value: stats.personnel,
+            icon: <TeamOutlined />,
+            color: "#1677ff",
+          },
+          {
+            title: "With Pending",
+            value: stats.withPending,
+            icon: <UserOutlined />,
+            color: "#f59e0b",
+          },
+          {
+            title: "Latest Pending",
+            value: stats.totalPending,
+            icon: <DatabaseOutlined />,
+            color: "#10b981",
+          },
+          {
+            title: "Avg. Days",
+            value: stats.avgDays,
+            suffix: "d",
+            icon: <FieldTimeOutlined />,
+            color: "#7c3aed",
+          },
+        ].map((stat, index) => (
+          <Col xs={12} lg={6} key={stat.title}>
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: index * 0.05 }}
+            >
+              <Card size="small" className="monitoring-stat-card">
+                {loading && !rows.length ? (
+                  <Skeleton active paragraph={false} />
+                ) : (
+                  <Statistic
+                    title={stat.title}
+                    value={stat.value}
+                    suffix={stat.suffix}
+                    prefix={
+                      <span style={{ color: stat.color }}>{stat.icon}</span>
+                    }
+                  />
+                )}
+              </Card>
+            </motion.div>
+          </Col>
+        ))}
+      </Row>
+
+      <Card size="small" className="monitoring-filter-card">
+        <Space wrap align="center">
+          <Input
+            prefix={<SearchOutlined />}
+            placeholder="Search EMB ID, name, division, section"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            allowClear
+            style={{ width: 300 }}
+          />
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder="Emp Type"
+            prefix={<FilterOutlined />}
+            value={employeeTypeFilter}
+            onChange={setEmployeeTypeFilter}
+            style={{ minWidth: 150 }}
+            options={filterOptions.types.map((type) => ({
+              value: type,
+              label: type,
+            }))}
+          />
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder="Division"
+            value={divisionFilter}
+            onChange={setDivisionFilter}
+            style={{ minWidth: 170 }}
+            options={filterOptions.divisions.map((division) => ({
+              value: division,
+              label: division,
+            }))}
+          />
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder="Section"
+            value={sectionFilter}
+            onChange={setSectionFilter}
+            style={{ minWidth: 170 }}
+            options={filterOptions.sections.map((section) => ({
+              value: section,
+              label: section,
+            }))}
+          />
+          <Button icon={<ReloadOutlined />} onClick={resetFilters}>
+            Reset Filters
+          </Button>
+        </Space>
+      </Card>
+
+      <Card className="monitoring-table-card">
+        {loading && !rows.length ? (
+          <Skeleton active paragraph={{ rows: 12 }} />
+        ) : rows.length === 0 ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="Upload summary.xlsx from Upload Extracted Data to populate IIS Monitoring."
+          />
+        ) : (
+          <Table
+            className="iis-monitoring-table"
+            dataSource={filteredRows}
+            columns={columns}
+            rowKey="key"
+            size="small"
+            bordered
+            scroll={{ x: scrollX, y: "calc(100vh - 390px)" }}
+            pagination={{
+              ...pagination,
+              showSizeChanger: true,
+              pageSizeOptions: ["20", "50", "100", "200"],
+              showTotal: (total, range) =>
+                `${range[0]}-${range[1]} of ${total} personnel`,
+              onChange: (current, pageSize) =>
+                setPagination({ current, pageSize }),
+              onShowSizeChange: (_current, pageSize) =>
+                setPagination({ current: 1, pageSize }),
+            }}
+            locale={{ emptyText: "No personnel match the selected filters." }}
+          />
+        )}
+      </Card>
+
+      <Modal
+        open={!!detailRow}
+        onCancel={() => setDetailRow(null)}
+        width="min(96vw, 1200px)"
+        footer={null}
+        destroyOnClose
+        className="monitoring-detail-modal"
+        title={null}
+        centered
+      >
+        {detailRow && (
+          <>
+            <div className="monitoring-detail-hero">
+              <Avatar
+                size={52}
+                style={{ background: colorFromName(detailRow.employeeName), fontSize: 18, flexShrink: 0 }}
+              >
+                {initials(detailRow.employeeName)}
+              </Avatar>
+              <div style={{ flex: 1, minWidth: 0, paddingLeft: 2 }}>
+                <Text strong style={{ fontSize: 13, display: 'block', lineHeight: 1.35 }}>
+                  {detailRow.employeeName}
+                </Text>
+                <Space size={4} wrap style={{ marginTop: 5 }}>
+                  {detailRow.embId && (
+                    <Text code style={{ fontSize: 10 }}>{detailRow.embId}</Text>
+                  )}
+                  {detailRow.employeeType && (
+                    <Tag
+                      color={/cos/i.test(detailRow.employeeType) ? 'orange' : 'blue'}
+                      style={{ fontSize: 10, margin: 0 }}
+                    >
+                      {detailRow.employeeType}
+                    </Tag>
+                  )}
+                  {(detailRow.division || detailRow.section) && (
+                    <Text type="secondary" style={{ fontSize: 10 }}>
+                      {[detailRow.division, detailRow.section].filter(Boolean).join(' · ')}
+                    </Text>
+                  )}
+                </Space>
+              </div>
+              <Space direction="vertical" align="end" size={6} style={{ flexShrink: 0 }}>
+                <div style={{ textAlign: 'right' }}>
+                  <Text type="secondary" style={{ fontSize: 9, display: 'block', marginBottom: 2 }}>Latest Pending</Text>
+                  <Badge
+                    count={toNumber(detailRow.latestPendingCount)}
+                    overflowCount={Number.MAX_SAFE_INTEGER}
+                    showZero
+                    style={{ backgroundColor: countColor(toNumber(detailRow.latestPendingCount)) }}
+                  />
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <Text type="secondary" style={{ fontSize: 9, display: 'block', marginBottom: 2 }}>Avg. Days</Text>
+                  <Tag
+                    color={avgDaysColor(toNumber(detailRow.averageDaysFromLastActed))}
+                    style={{ fontWeight: 700, fontSize: 10, margin: 0 }}
+                  >
+                    {formatAvgDays(detailRow.averageDaysFromLastActed)}
+                  </Tag>
+                </div>
+              </Space>
+            </div>
+            <Divider style={{ margin: 0 }} />
+            <Tabs
+              activeKey={detailActiveTab}
+              onChange={setDetailActiveTab}
+              size="small"
+              className="monitoring-detail-tabs"
+              items={[
+                {
+                  key: 'profile',
+                  label: (
+                    <Space size={4}>
+                      <IdcardOutlined />
+                      Profile
+                    </Space>
+                  ),
+                  children: (
+                    <Descriptions
+                      bordered
+                      column={1}
+                      size="small"
+                      labelStyle={{ width: 180, fontWeight: 600, fontSize: 11 }}
+                      contentStyle={{ fontSize: 11 }}
+                    >
+                    <Descriptions.Item label="Employee Name" style={{ fontSize: 11 }}>
+                      {detailRow.employeeName}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="EMB ID No.">
+                      {detailRow.embId ? (
+                        <Text code style={{ fontSize: 11 }}>{detailRow.embId}</Text>
+                      ) : (
+                        <Text type="secondary" style={{ fontSize: 11 }}>— Not matched</Text>
+                      )}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Employee Type">
+                      {detailRow.employeeType ? (
+                        <Tag color={/cos/i.test(detailRow.employeeType) ? 'orange' : 'blue'} style={{ fontSize: 10 }}>
+                          {detailRow.employeeType}
+                        </Tag>
+                      ) : (
+                        <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+                      )}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Division">
+                      {expandDivision(detailRow.division) || <Text type="secondary" style={{ fontSize: 11 }}>—</Text>}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Section">
+                      {detailRow.section || <Text type="secondary" style={{ fontSize: 11 }}>—</Text>}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Latest Pending Count">
+                      <Badge
+                        count={toNumber(detailRow.latestPendingCount)}
+                        overflowCount={Number.MAX_SAFE_INTEGER}
+                        showZero
+                        style={{ backgroundColor: countColor(toNumber(detailRow.latestPendingCount)) }}
+                      />
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Latest Date">
+                      {formatMDY(detailRow.latestPendingDate) || <Text type="secondary" style={{ fontSize: 11 }}>—</Text>}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Avg. Days from Last Acted">
+                      <Tag
+                        color={avgDaysColor(toNumber(detailRow.averageDaysFromLastActed))}
+                        style={{ fontWeight: 700, fontSize: 10 }}
+                      >
+                        {formatAvgDays(detailRow.averageDaysFromLastActed)}
+                      </Tag>
+                    </Descriptions.Item>
+                  </Descriptions>
+                  ),
+                },
+                {
+                  key: 'history',
+                  label: (
+                    <Space size={4}>
+                      <ClockCircleOutlined />
+                      Pending History
+                    </Space>
+                  ),
+                  children: (
+                    <Table
+                      size="small"
+                      pagination={false}
+                      dataSource={(detailRow.pendingHistory || [])
+                        .filter((entry) => !entry.date || new Date(entry.date) <= Date.now())
+                        .slice()
+                        .sort((left, right) => new Date(left.date) - new Date(right.date))
+                        .map((entry, index) => ({ ...entry, key: index }))}
+                      columns={[
+                        {
+                          title: 'Date',
+                          dataIndex: 'date',
+                          render: (value) => {
+                            const isLatest =
+                              detailRow.latestPendingDate &&
+                              new Date(detailRow.latestPendingDate).toISOString() ===
+                                new Date(value).toISOString();
+                            return (
+                              <Text strong={isLatest} style={{ fontSize: 11, color: isLatest ? '#d48806' : undefined }}>
+                                {formatMDY(value)}
+                              </Text>
+                            );
+                          },
+                        },
+                        {
+                          title: 'Pending Count',
+                          dataIndex: 'count',
+                          align: 'center',
+                          render: (value, record) => {
+                            const isLatest =
+                              detailRow.latestPendingDate &&
+                              new Date(detailRow.latestPendingDate).toISOString() ===
+                                new Date(record.date).toISOString();
+                            if (value === null || value === undefined)
+                              return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
+                            return isLatest ? (
+                              <Badge
+                                count={toNumber(value)}
+                                overflowCount={Number.MAX_SAFE_INTEGER}
+                                showZero
+                                style={{ backgroundColor: countColor(toNumber(value)) }}
+                              />
+                            ) : (
+                              <Text strong style={{ fontSize: 11, color: countColor(toNumber(value)) }}>
+                                {value}
+                              </Text>
+                            );
+                          },
+                        },
+                      ]}
+                    />
+                  ),
+                },
+                canViewTransactionDetails && {
+                  key: 'transactions',
+                  label: (
+                    <Space size={4}>
+                      <DatabaseOutlined />
+                      IIS Transactions
+                    </Space>
+                  ),
+                  children: detailTxnLoading ? (
+                    <div style={{ textAlign: 'center', padding: 32 }}>
+                      <Spin />
+                    </div>
+                  ) : detailThreads.length === 0 ? (
+                    <Empty
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                      description="No IIS transactions found for this employee."
+                      style={{ fontSize: 11 }}
+                    />
+                  ) : (
+                    <DetailThreadList threads={detailThreads} />
+                  ),
+                },
+              ].filter(Boolean)}
+            />
+          </>
+        )}
+      </Modal>
+    </motion.div>
   );
 }

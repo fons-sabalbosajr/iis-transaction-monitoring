@@ -152,6 +152,10 @@ function SystemStatusTab() {
     { label: 'IIS Transactions', value: 'iisTransactions' },
     { label: 'System Configs', value: 'systemConfigs' }
   ];
+  const allBackupCollectionKeys = backupCollections.map((collection) => collection.value);
+  const selectedBackupCount = backupOptions.collections.length;
+  const allBackupCollectionsSelected = selectedBackupCount === backupCollections.length;
+  const someBackupCollectionsSelected = selectedBackupCount > 0 && !allBackupCollectionsSelected;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -235,8 +239,18 @@ function SystemStatusTab() {
       <Card size="small" title={<Text style={{ fontSize: 12 }}>Backup Configuration</Text>} className="developer-backup-card">
         <Flex vertical gap={12} style={{ width: '100%' }}>
           <div>
-            <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 6 }}>Collections</Text>
+            <div className="developer-backup-collection-head">
+              <Checkbox
+                indeterminate={someBackupCollectionsSelected}
+                checked={allBackupCollectionsSelected}
+                onChange={(event) => setBackupOptions((prev) => ({ ...prev, collections: event.target.checked ? allBackupCollectionKeys : [] }))}
+              >
+                Collections
+              </Checkbox>
+              <Text type="secondary" style={{ fontSize: 11 }}>{selectedBackupCount} selected</Text>
+            </div>
             <Checkbox.Group
+              className="developer-backup-collections"
               options={backupCollections}
               value={backupOptions.collections}
               onChange={(collections) => setBackupOptions((prev) => ({ ...prev, collections }))}

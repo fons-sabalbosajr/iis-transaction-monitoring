@@ -23,10 +23,15 @@ const requireTransactionAccess = (minimumLevel) => (req, res, next) => {
 	return next();
 };
 
+const blockGuestRawTransactions = (req, res, next) => {
+	if (req.user?.role === 'guest') return res.status(403).json({ message: 'Guest users cannot access raw IIS transaction records.' });
+	return next();
+};
+
 router.use(protect);
 
-router.get('/', getTransactions);
-router.post('/import', requireTransactionAccess('edit'), express.json({ limit: '25mb' }), importTransactions);
+router.get('/', blockGuestRawTransactions, getTransactions);
+router.post('/import', requireTransactionAccess('edit'), express.json({ limit: '75mb' }), importTransactions);
 router.delete('/', requireTransactionAccess('delete'), clearTransactions);
 
 export default router;

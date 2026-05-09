@@ -9,7 +9,9 @@ import { env } from './config/env.js';
 import { errorHandler, notFound } from './middleware/errorMiddleware.js';
 import adminRoutes from './routes/adminRoutes.js';
 import authRoutes from './routes/authRoutes.js';
+import dashboardRoutes from './routes/dashboardRoutes.js';
 import iisPersonnelRoutes from './routes/iisPersonnelRoutes.js';
+import iisMonitoringSummaryRoutes from './routes/iisMonitoringSummaryRoutes.js';
 import iisTransactionRoutes from './routes/iisTransactionRoutes.js';
 
 const app = express();
@@ -23,8 +25,8 @@ app.use(
     credentials: true
   })
 );
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: false, limit: '25mb' }));
+app.use(express.json({ limit: '75mb' }));
+app.use(express.urlencoded({ extended: false, limit: '75mb' }));
 app.use(cookieParser());
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 app.use(
@@ -42,7 +44,9 @@ app.get('/api/health', (req, res) => {
 
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/iis-personnel', iisPersonnelRoutes);
+app.use('/api/iis-monitoring', iisMonitoringSummaryRoutes);
 app.use('/api/iis-transactions', iisTransactionRoutes);
 app.use(notFound);
 app.use(errorHandler);

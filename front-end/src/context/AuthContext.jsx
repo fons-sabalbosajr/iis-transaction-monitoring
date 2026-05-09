@@ -73,6 +73,13 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
+  const loginGuest = useCallback(async () => {
+    const { data } = await authApi.guestLogin();
+    setUser(data.user);
+    await storeUserProfile(data.user);
+    return data.user;
+  }, []);
+
   // Called after the user enters the 6-digit code
   const verifyEmail = useCallback(async (email, code) => {
     const { data } = await authApi.verifyEmail({ email, code });
@@ -98,12 +105,13 @@ export const AuthProvider = ({ children }) => {
       loading,
       isAuthenticated: Boolean(user),
       login,
+      loginGuest,
       register,
       verifyEmail,
       logout,
       refreshUser
     }),
-    [loading, login, logout, refreshUser, register, user, verifyEmail]
+    [loading, login, loginGuest, logout, refreshUser, register, user, verifyEmail]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

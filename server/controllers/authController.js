@@ -1,5 +1,7 @@
 import xss from 'xss';
+import { randomUUID } from 'crypto';
 import { env } from '../config/env.js';
+import { logActivity } from '../models/Log.js';
 import { User } from '../models/User.js';
 import { sendApprovalRequestEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail } from '../services/emailService.js';
 import { createAuthToken, createVerificationCode, hashVerificationCode } from '../utils/tokenUtils.js';
@@ -27,6 +29,20 @@ const setSessionCookie = (res, user) => {
   const token = createAuthToken(user);
   res.cookie('embr3_session', token, cookieOptions);
 };
+
+const GUEST_ACCESS_POLICY = Object.freeze({
+  page_dashboard: 'view',
+  page_table_manager: 'view',
+  page_iis_accounts: 'hidden',
+  page_iis_transactions: 'hidden',
+  page_settings: 'hidden',
+  page_developer: 'hidden',
+  iis_personnel_view: 'hidden',
+  iis_personnel_details: 'hidden',
+  iis_personnel_sync: 'hidden',
+  iis_transactions_upload: 'hidden',
+  iis_transactions_details: 'hidden'
+});
 
 const issueVerificationCode = async (user) => {
   const { code, codeHash } = createVerificationCode();
@@ -157,6 +173,54 @@ export const login = async (req, res, next) => {
 
     user.lastLoginAt = new Date();
     await user.save();
+
+    setSessionCookie(res, user);
+    return res.json({ user: publicUser(user) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const guestLogin = async (req, res, next) => {
+  try {
+    const email = 'public.guest@embr3.local';
+    let user = await User.findOne({ email });
+
+    if (!user) {
+      user = await User.create({
+        name: 'Public Guest',
+        email,
+        passwordHash: await User.hashPassword(randomUUID()),
+        role: 'guest',
+        accessPolicy: GUEST_ACCESS_POLICY,
+        emailVerified: true,
+        approvalStatus: 'approved',
+        approvedAt: new Date(),
+        approvedBy: 'system'
+      });
+    } else {
+      user.name = 'Public Guest';
+      user.role = 'guest';
+      user.accessPolicy = GUEST_ACCESS_POLICY;
+      user.emailVerified = true;
+      user.approvalStatus = 'approved';
+    }
+
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    logActivity({
+      level: 'info',
+      action: 'auth.guest.visit',
+      actor: user.email,
+      details: 'Guest mode visit recorded.',
+      ip: req.ip,
+      meta: {
+        visitId: randomUUID(),
+        userAgent: req.get('user-agent') || '',
+        referrer: req.get('referer') || ''
+      }
+    });
 
     setSessionCookie(res, user);
     return res.json({ user: publicUser(user) });

@@ -12,6 +12,7 @@ export const api = axios.create({
 
 export const authApi = {
   login: (payload) => api.post('/auth/login', payload),
+  guestLogin: () => api.post('/auth/guest'),
   register: (payload) => api.post('/auth/register', payload),
   verifyEmail: (payload) => api.post('/auth/verify-email', payload),
   resendVerification: (payload) => api.post('/auth/resend-verification', payload),
@@ -19,6 +20,10 @@ export const authApi = {
   resetPassword: (payload) => api.post('/auth/reset-password', payload),
   logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me')
+};
+
+export const dashboardApi = {
+  getAnalytics: () => api.get('/dashboard/analytics')
 };
 
 export const adminApi = {
@@ -59,6 +64,11 @@ export const transactionApi = {
   getAll:      (params) => api.get('/iis-transactions', { params }),
   importRows:  (rows, config = {}) => api.post('/iis-transactions/import', { rows }, config),
   clear:       ()       => api.delete('/iis-transactions')
+};
+
+export const monitoringApi = {
+  getAll:     ()     => api.get('/iis-monitoring'),
+  importRows: (rows) => api.post('/iis-monitoring/import', { rows })
 };
 
 export const getApiMessage = (error, fallback = 'Something went wrong. Please try again.') =>

@@ -3,6 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { body } from 'express-validator';
 import {
   forgotPassword,
+  guestLogin,
   login,
   logout,
   me,
@@ -53,6 +54,8 @@ router.post(
   validate,
   login
 );
+
+router.post('/guest', authLimiter, guestLogin);
 
 router.post(
   '/forgot-password',

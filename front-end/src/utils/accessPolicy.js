@@ -1,6 +1,6 @@
 export const ACCESS_FEATURES = [
   { key: 'page_dashboard',        label: 'Dashboard',                 group: 'Pages' },
-  { key: 'page_table_manager',    label: 'Table Manager',             group: 'Pages' },
+  { key: 'page_table_manager',    label: 'IIS Monitoring',            group: 'Pages' },
   { key: 'page_iis_accounts',     label: 'IIS Accounts',              group: 'Pages' },
   { key: 'page_iis_transactions', label: 'IIS Transactions',          group: 'Pages' },
   { key: 'page_settings',         label: 'Settings',                  group: 'Pages' },
@@ -38,7 +38,8 @@ export const DEFAULT_ACCESS_BY_ROLE = {
   admin:     allAccess('delete'),
   developer: allAccess('delete'),
   operator:  { ...allAccess('edit'), page_developer: 'hidden', iis_personnel_sync: 'edit' },
-  viewer:    { ...allAccess('hidden'), page_dashboard: 'view', page_iis_accounts: 'view', page_iis_transactions: 'view', iis_personnel_view: 'view', iis_personnel_details: 'view', iis_transactions_details: 'view' }
+  viewer:    { ...allAccess('hidden'), page_dashboard: 'view', page_iis_accounts: 'view', page_iis_transactions: 'view', iis_personnel_view: 'view', iis_personnel_details: 'view', iis_transactions_details: 'view' },
+  guest:     { ...allAccess('hidden'), page_dashboard: 'view', page_table_manager: 'view' }
 };
 
 export const getEffectiveAccessPolicy = (user) => ({

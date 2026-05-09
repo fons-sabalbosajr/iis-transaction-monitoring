@@ -3,6 +3,7 @@ import IISTransaction from '../models/IISTransaction.js';
 const MAX_IMPORT_ROWS = 15000;
 
 const parseRegex = (value) => new RegExp(String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+const getRowKey = (row) => String(row?.transactionKey || row?.id || '').trim();
 
 const toStoredTransaction = (row, userEmail) => ({
   transactionKey: row.transactionKey || row.id,
@@ -60,22 +61,41 @@ export const importTransactions = async (req, res, next) => {
     if (rows.length === 0) return res.status(400).json({ message: 'No transaction rows provided.' });
     if (rows.length > MAX_IMPORT_ROWS) return res.status(400).json({ message: `Import is limited to ${MAX_IMPORT_ROWS.toLocaleString()} rows per upload.` });
 
-    const validRows = rows.filter((row) => row?.id || row?.transactionKey);
-    const keys = validRows.map((row) => row.transactionKey || row.id);
+    const validRows = [];
+    const uploadKeys = new Set();
+    rows.forEach((row) => {
+      const key = getRowKey(row);
+      if (!key || uploadKeys.has(key)) return;
+      uploadKeys.add(key);
+      validRows.push({ ...row, transactionKey: key });
+    });
+
+    const keys = validRows.map((row) => row.transactionKey);
     const existingKeys = new Set((await IISTransaction.find({ transactionKey: { $in: keys } }).select('transactionKey').lean()).map((row) => row.transactionKey));
-    const newRows = validRows.filter((row) => !existingKeys.has(row.transactionKey || row.id));
+    const newRows = validRows.filter((row) => !existingKeys.has(row.transactionKey));
+    let inserted = 0;
 
     if (newRows.length > 0) {
-      await IISTransaction.insertMany(newRows.map((row) => toStoredTransaction(row, req.user?.email)), { ordered: false });
+      const result = await IISTransaction.bulkWrite(
+        newRows.map((row) => ({
+          updateOne: {
+            filter: { transactionKey: row.transactionKey },
+            update: { $setOnInsert: toStoredTransaction(row, req.user?.email) },
+            upsert: true
+          }
+        })),
+        { ordered: false }
+      );
+      inserted = result.upsertedCount || 0;
     }
 
-    const storedRows = await IISTransaction.find({}).sort({ updatedAt: -1 }).limit(50000).lean();
+    const total = await IISTransaction.countDocuments();
     return res.status(201).json({
       parsed: rows.length,
-      inserted: newRows.length,
-      skipped: validRows.length - newRows.length,
-      total: storedRows.length,
-      data: storedRows.map(({ transactionKey, ...row }) => ({ ...row, id: transactionKey, transactionKey }))
+      inserted,
+      skipped: rows.length - inserted,
+      total,
+      data: null
     });
   } catch (error) {
     return next(error);

@@ -5,6 +5,7 @@ const employeeMatchSchema = new mongoose.Schema(
     _id: String,
     embId: String,
     name: String,
+    employeeType: String,
     division: String,
     section: String,
     status: String

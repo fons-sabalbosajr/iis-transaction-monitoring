@@ -17,7 +17,13 @@ import { protect } from '../middleware/authMiddleware.js';
 
 const router = Router();
 
+const blockGuest = (req, res, next) => {
+  if (req.user?.role === 'guest') return res.status(403).json({ message: 'Guest users cannot access IIS personnel records.' });
+  return next();
+};
+
 router.use(protect);
+router.use(blockGuest);
 
 router.get('/',                  getPersonnel);
 router.post('/',                 createPersonnel);
