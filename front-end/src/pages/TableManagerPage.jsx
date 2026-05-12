@@ -39,6 +39,7 @@ import {
 import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "../context/useAuth.js";
+import ResignedEmployeesTable from "../components/ResignedEmployeesTable.jsx";
 import { getApiMessage, monitoringApi, personnelApi, transactionApi } from "../services/api.js";
 import { hasAccess } from "../utils/accessPolicy.js";
 import {
@@ -50,6 +51,7 @@ import { buildReceiverGroups, formatDateTime, initials, normalizeName, statusCol
 const { Text, Title } = Typography;
 
 let _monitoringCache = null;
+let _monitoringPersonnelCache = null;
 let _monitoringRequest = null;
 
 const AVATAR_COLORS = [
@@ -105,17 +107,57 @@ const formatAvgDays = (value) => {
   return `${days}d ${hours}h`;
 };
 
-const DIVISION_MAP = {
-  fad:  'Finance and Administrative Division',
-  emed: 'Environmental Management and Enforcement Division',
-  cpd:  'Community Programs Division',
-  ord:  'Operations Research Division',
+// Parse VITE_SECTION_DIVISION_MAP: section acronym → division code
+let SECTION_DIVISION_MAP = {};
+try {
+  const raw = import.meta.env.VITE_SECTION_DIVISION_MAP || '{}';
+  SECTION_DIVISION_MAP = JSON.parse(raw.replace(/,\s*([}\]])/g, '$1'));
+} catch { /* fallback: no grouping */ }
+
+// Parse VITE_DIVISION_ACRONYMS: full division name → acronym code
+let DIVISION_ACRONYMS_MAP = {};
+try {
+  const raw = import.meta.env.VITE_DIVISION_ACRONYMS || '{}';
+  DIVISION_ACRONYMS_MAP = JSON.parse(raw.replace(/,\s*([}\]])/g, '$1'));
+} catch { /* fallback */ }
+
+const normalizeDiv = (value = '') => {
+  const trimmed = String(value).trim();
+  return DIVISION_ACRONYMS_MAP[trimmed] || trimmed;
 };
 
-const expandDivision = (value = '') => {
-  const key = String(value).toLowerCase().trim();
-  return DIVISION_MAP[key] || value;
+// Parse VITE_SECTION_OR_UNIT_ACRONYMS: full section name → acronym
+let SECTION_ACRONYMS_MAP = {};
+try {
+  const raw = import.meta.env.VITE_SECTION_OR_UNIT_ACRONYMS || '{}';
+  SECTION_ACRONYMS_MAP = JSON.parse(raw.replace(/,\s*([}\]])/g, '$1'));
+} catch { /* fallback */ }
+
+const normalizeSection = (value = '') => {
+  const trimmed = String(value).trim();
+  return SECTION_ACRONYMS_MAP[trimmed] || trimmed;
 };
+
+const buildGroupedSectionOptions = (sections) => {
+  const groups = {};
+  const ungrouped = [];
+  sections.forEach((section) => {
+    const div = SECTION_DIVISION_MAP[section];
+    if (div) {
+      if (!groups[div]) groups[div] = [];
+      groups[div].push({ value: section, label: section });
+    } else {
+      ungrouped.push({ value: section, label: section });
+    }
+  });
+  const result = Object.entries(groups).map(([div, opts]) => ({
+    label: div,
+    options: opts,
+  }));
+  if (ungrouped.length) result.push({ label: 'Other', options: ungrouped });
+  return result;
+};
+
 
 const normalizeIdentity = (value = "") =>
   String(value)
@@ -228,8 +270,8 @@ const enrichRows = (rows, personnel) => {
       key: row.summaryKey || normalizeName(row.employeeName),
       embId: employee?.embId || row.embId || "",
       employeeType: employee?.employeeType || row.employeeType || "",
-      division: employee?.division || row.division || "",
-      section: employee?.section || row.section || "",
+      division: normalizeDiv(employee?.division || row.division || ""),
+      section: normalizeSection(employee?.section || row.section || ""),
       matchedPersonnel: Boolean(employee),
       latestPendingDate: row.latestPendingDate || latest?.date || null,
       latestPendingLabel:
@@ -370,6 +412,7 @@ export default function TableManagerPage() {
   const [messageApi, contextHolder] = message.useMessage();
   const { user } = useAuth();
   const [rows, setRows] = useState(() => _monitoringCache || []);
+  const [personnelRows, setPersonnelRows] = useState(() => _monitoringPersonnelCache || []);
   const [loading, setLoading] = useState(!_monitoringCache);
   const [search, setSearch] = useState("");
   const [employeeTypeFilter, setEmployeeTypeFilter] = useState([]);
@@ -381,6 +424,7 @@ export default function TableManagerPage() {
   const [detailTxnLoading, setDetailTxnLoading] = useState(false);
   const [detailActiveTab, setDetailActiveTab] = useState('profile');
   const canViewTransactionDetails = hasAccess(user, 'iis_transactions_details');
+  const [currentTime] = useState(() => Date.now());
 
   const loadData = useCallback(
     async (event) => {
@@ -389,6 +433,7 @@ export default function TableManagerPage() {
         : null;
       if (!event && _monitoringCache) {
         setRows(_monitoringCache);
+        setPersonnelRows(_monitoringPersonnelCache || []);
         setLoading(false);
         return;
       }
@@ -414,8 +459,11 @@ export default function TableManagerPage() {
           summaryRes.data.data || [],
           personnelRes.data.data || [],
         );
+        const personnel = personnelRes.data.data || [];
         _monitoringCache = enriched;
+        _monitoringPersonnelCache = personnel;
         setRows(enriched);
+        setPersonnelRows(personnel);
       } catch (error) {
         if (_monitoringCache) {
           setRows(_monitoringCache);
@@ -463,11 +511,14 @@ export default function TableManagerPage() {
 
   useEffect(() => {
     window.addEventListener("embr3:iis-monitoring-summary-changed", loadData);
-    return () =>
+    window.addEventListener("embr3:iis-personnel-changed", loadData);
+    return () => {
       window.removeEventListener(
         "embr3:iis-monitoring-summary-changed",
         loadData,
       );
+      window.removeEventListener("embr3:iis-personnel-changed", loadData);
+    };
   }, [loadData]);
 
   const dateColumns = useMemo(() => {
@@ -547,24 +598,92 @@ export default function TableManagerPage() {
   );
 
   const stats = useMemo(() => {
-    const totalPending = rows.reduce(
+    // Exclude resigned employees (same approach as dashboard grand average)
+    const resignedEmbIds = new Set(
+      personnelRows.filter((p) => normalizeName(p.status) === 'resigned' && p.embId).map((p) => p.embId)
+    );
+    const resignedNames = new Set(
+      personnelRows.filter((p) => normalizeName(p.status) === 'resigned').map((p) => normalizeName(p.name))
+    );
+    const activeRows = rows.filter((row) => {
+      if (row.embId && resignedEmbIds.has(row.embId)) return false;
+      if (resignedNames.has(normalizeName(row.employeeName))) return false;
+      return true;
+    });
+    const totalPending = activeRows.reduce(
       (sum, row) => sum + toNumber(row.latestPendingCount),
       0,
     );
-    const avgDays = rows.length
-      ? rows.reduce(
+    // Only average rows with a non-zero avg days value (matches dashboard logic)
+    const avgRows = activeRows.filter((row) => toNumber(row.averageDaysFromLastActed) > 0);
+    const avgDays = avgRows.length
+      ? avgRows.reduce(
           (sum, row) => sum + toNumber(row.averageDaysFromLastActed),
           0,
-        ) / rows.length
+        ) / avgRows.length
       : 0;
     return {
-      personnel: rows.length,
+      personnel: activeRows.length,
       totalPending,
-      withPending: rows.filter((row) => toNumber(row.latestPendingCount) > 0)
+      withPending: activeRows.filter((row) => toNumber(row.latestPendingCount) > 0)
         .length,
       avgDays: Number(avgDays.toFixed(1)),
     };
-  }, [rows]);
+  }, [rows, personnelRows]);
+
+  // Resigned employees enriched with their monitoring data
+  const resignedEnrichedRows = useMemo(() => {
+    const byEmbId = {};
+    const byName = {};
+    rows.forEach((row) => {
+      if (row.embId) byEmbId[row.embId] = row;
+      byName[normalizeName(row.employeeName)] = row;
+    });
+    return personnelRows
+      .filter((p) => normalizeName(p.status) === 'resigned')
+      .map((p) => {
+        const mon = byEmbId[p.embId] || byName[normalizeName(p.name)] || null;
+        return { ...p, _mon: mon };
+      });
+  }, [rows, personnelRows]);
+
+  const monitoringExtraColumns = useMemo(() => [
+    {
+      title: 'Latest Pending',
+      key: '_mon_latestPending',
+      width: 115,
+      align: 'center',
+      sorter: (a, b) => toNumber(a._mon?.latestPendingCount) - toNumber(b._mon?.latestPendingCount),
+      render: (_, rec) => {
+        if (!rec._mon) return <Text type="secondary" style={{ fontSize: 11 }}>No data</Text>;
+        const count = toNumber(rec._mon.latestPendingCount);
+        return (
+          <Badge
+            count={count}
+            showZero
+            overflowCount={Number.MAX_SAFE_INTEGER}
+            style={{ backgroundColor: countColor(count) }}
+          />
+        );
+      },
+    },
+    {
+      title: 'Avg. Days',
+      key: '_mon_avgDays',
+      width: 100,
+      align: 'center',
+      sorter: (a, b) => toNumber(a._mon?.averageDaysFromLastActed) - toNumber(b._mon?.averageDaysFromLastActed),
+      render: (_, rec) => {
+        if (!rec._mon) return <Text type="secondary" style={{ fontSize: 11 }}>-</Text>;
+        const days = rec._mon.averageDaysFromLastActed;
+        return (
+          <Tag color={avgDaysColor(toNumber(days))} style={{ fontSize: 13, fontWeight: 700 }}>
+            {formatAvgDays(days)}
+          </Tag>
+        );
+      },
+    },
+  ], []);
 
   const dateColumnWidth = 80;
   const baseTableWidth = 260 + 120;
@@ -619,7 +738,7 @@ export default function TableManagerPage() {
               )}
               {(row.division || row.section) && (
                 <Text type="secondary" style={{ fontSize: 10 }}>
-                  {[expandDivision(row.division), row.section].filter(Boolean).join(' \u00b7 ')}
+                  {[row.division, row.section].filter(Boolean).join(' \u00b7 ')}
                 </Text>
               )}
             </div>
@@ -841,7 +960,7 @@ export default function TableManagerPage() {
             placeholder="Division"
             value={divisionFilter}
             onChange={setDivisionFilter}
-            style={{ minWidth: 170 }}
+            style={{ minWidth: 220 }}
             options={filterOptions.divisions.map((division) => ({
               value: division,
               label: division,
@@ -853,11 +972,8 @@ export default function TableManagerPage() {
             placeholder="Section"
             value={sectionFilter}
             onChange={setSectionFilter}
-            style={{ minWidth: 170 }}
-            options={filterOptions.sections.map((section) => ({
-              value: section,
-              label: section,
-            }))}
+            style={{ minWidth: 220 }}
+            options={buildGroupedSectionOptions(filterOptions.sections)}
           />
           <Button icon={<ReloadOutlined />} onClick={resetFilters}>
             Reset Filters
@@ -865,38 +981,54 @@ export default function TableManagerPage() {
         </Space>
       </Card>
 
-      <Card className="monitoring-table-card">
-        {loading && !rows.length ? (
-          <Skeleton active paragraph={{ rows: 12 }} />
-        ) : rows.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="Upload summary.xlsx from Upload Extracted Data to populate IIS Monitoring."
-          />
-        ) : (
-          <Table
-            className="iis-monitoring-table"
-            dataSource={filteredRows}
-            columns={columns}
-            rowKey="key"
-            size="small"
-            bordered
-            scroll={{ x: scrollX, y: "calc(100vh - 390px)" }}
-            pagination={{
-              ...pagination,
-              showSizeChanger: true,
-              pageSizeOptions: ["20", "50", "100", "200"],
-              showTotal: (total, range) =>
-                `${range[0]}-${range[1]} of ${total} personnel`,
-              onChange: (current, pageSize) =>
-                setPagination({ current, pageSize }),
-              onShowSizeChange: (_current, pageSize) =>
-                setPagination({ current: 1, pageSize }),
-            }}
-            locale={{ emptyText: "No personnel match the selected filters." }}
-          />
-        )}
-      </Card>
+      <Tabs
+        className="monitoring-page-tabs"
+        items={[
+          {
+            key: 'monitoring-table',
+            label: 'Monitoring Table',
+            children: (
+              <Card className="monitoring-table-card">
+                {loading && !rows.length ? (
+                  <Skeleton active paragraph={{ rows: 12 }} />
+                ) : rows.length === 0 ? (
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description="Upload summary.xlsx from Upload Extracted Data to populate IIS Monitoring."
+                  />
+                ) : (
+                  <Table
+                    className="iis-monitoring-table"
+                    dataSource={filteredRows}
+                    columns={columns}
+                    rowKey="key"
+                    size="small"
+                    bordered
+                    scroll={{ x: scrollX, y: "calc(100vh - 430px)" }}
+                    pagination={{
+                      ...pagination,
+                      showSizeChanger: true,
+                      pageSizeOptions: ["20", "50", "100", "200"],
+                      showTotal: (total, range) =>
+                        `${range[0]}-${range[1]} of ${total} personnel`,
+                      onChange: (current, pageSize) =>
+                        setPagination({ current, pageSize }),
+                      onShowSizeChange: (_current, pageSize) =>
+                        setPagination({ current: 1, pageSize }),
+                    }}
+                    locale={{ emptyText: "No personnel match the selected filters." }}
+                  />
+                )}
+              </Card>
+            ),
+          },
+          {
+            key: 'resigned-employees',
+            label: 'Resigned Employees',
+            children: <ResignedEmployeesTable rows={resignedEnrichedRows} loading={loading && !personnelRows.length} extraColumns={monitoringExtraColumns} />,
+          },
+        ]}
+      />
 
       <Modal
         open={!!detailRow}
@@ -1004,7 +1136,7 @@ export default function TableManagerPage() {
                       )}
                     </Descriptions.Item>
                     <Descriptions.Item label="Division">
-                      {expandDivision(detailRow.division) || <Text type="secondary" style={{ fontSize: 11 }}>—</Text>}
+                      {detailRow.division || <Text type="secondary" style={{ fontSize: 11 }}>—</Text>}
                     </Descriptions.Item>
                     <Descriptions.Item label="Section">
                       {detailRow.section || <Text type="secondary" style={{ fontSize: 11 }}>—</Text>}
@@ -1044,7 +1176,7 @@ export default function TableManagerPage() {
                       size="small"
                       pagination={false}
                       dataSource={(detailRow.pendingHistory || [])
-                        .filter((entry) => !entry.date || new Date(entry.date) <= Date.now())
+                        .filter((entry) => !entry.date || new Date(entry.date) <= currentTime)
                         .slice()
                         .sort((left, right) => new Date(left.date) - new Date(right.date))
                         .map((entry, index) => ({ ...entry, key: index }))}

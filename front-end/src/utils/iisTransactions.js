@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 
 const HEADER_ALIASES = {
   transactionNo: ['IIS NO.', 'IIS NO', 'IIS NUMBER', 'TRANSACTION NO', 'TRANSACTION NUMBER'],
@@ -151,14 +151,49 @@ const resolveColumnIndex = (headers, field) => {
   return aliases.map((alias) => normalizedHeaders.indexOf(alias)).find((index) => index >= 0) ?? -1;
 };
 
-export const parseTransactionWorkbook = (arrayBuffer, fileName, selectedSheets = []) => {
-  const workbook = XLSX.read(arrayBuffer, { type: 'array', cellDates: true });
+const extractCellValue = (cell, defval = '') => {
+  let v = cell.value;
+  if (v === null || v === undefined) return defval;
+  if (typeof v === 'object') {
+    if ('result' in v) v = v.result;
+    else if ('richText' in v) v = v.richText.map((rt) => rt.text).join('');
+    else if ('text' in v) v = v.text;
+    else if ('error' in v) return defval;
+  }
+  return v !== null && v !== undefined ? v : defval;
+};
+
+const cellValueToString = (v, defval = '') => {
+  if (v === null || v === undefined) return defval;
+  if (v instanceof Date) return v.toISOString();
+  return String(v);
+};
+
+const worksheetToStringArrays = (sheet, defval = '') => {
+  const rows = [];
+  const maxCol = sheet.columnCount;
+  sheet.eachRow({ includeEmpty: true }, (row) => {
+    const arr = [];
+    for (let c = 1; c <= maxCol; c++) {
+      const v = extractCellValue(row.getCell(c), null);
+      arr.push(cellValueToString(v, defval));
+    }
+    rows.push(arr);
+  });
+  return rows;
+};
+
+export const parseTransactionWorkbook = async (arrayBuffer, fileName, selectedSheets = []) => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(arrayBuffer);
   const uploadedAt = new Date().toISOString();
   const parsedRows = [];
-  const sheetNames = selectedSheets.length > 0 ? selectedSheets : workbook.SheetNames;
+  const sheetNames = selectedSheets.length > 0 ? selectedSheets : workbook.worksheets.map((ws) => ws.name);
 
   sheetNames.forEach((sheetName) => {
-    const sheetRows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: '', raw: false });
+    const sheet = workbook.getWorksheet(sheetName);
+    if (!sheet) return;
+    const sheetRows = worksheetToStringArrays(sheet, '');
     const headerRowIndex = findHeaderRow(sheetRows);
     if (headerRowIndex < 0) return;
     const headers = sheetRows[headerRowIndex];
@@ -198,7 +233,11 @@ export const parseTransactionWorkbook = (arrayBuffer, fileName, selectedSheets =
   return parsedRows;
 };
 
-export const getWorkbookSheetNames = (arrayBuffer) => XLSX.read(arrayBuffer, { type: 'array', bookSheets: true }).SheetNames;
+export const getWorkbookSheetNames = async (arrayBuffer) => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(arrayBuffer);
+  return workbook.worksheets.map((ws) => ws.name);
+};
 
 export const sortTransactions = (rows) => [...rows].sort((left, right) => {
   const rightTime = parseDateTime(right.dateLastActed) || parseDateTime(right.dateStarted);

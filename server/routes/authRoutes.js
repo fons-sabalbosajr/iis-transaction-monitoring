@@ -10,6 +10,7 @@ import {
   register,
   resendVerification,
   resetPassword,
+  updatePreferences,
   verifyEmail
 } from '../controllers/authController.js';
 import { protect } from '../middleware/authMiddleware.js';
@@ -75,6 +76,7 @@ router.post(
 
 router.post('/logout', protect, logout);
 router.get('/me', protect, me);
+router.patch('/me/preferences', protect, updatePreferences);
 
 router.post(
   '/verify-email',

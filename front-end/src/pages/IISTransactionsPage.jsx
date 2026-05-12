@@ -39,6 +39,7 @@ import {
 import { AnimatePresence, motion } from 'framer-motion';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/useAuth.js';
+import ResignedEmployeesTable from '../components/ResignedEmployeesTable.jsx';
 import { getApiMessage, personnelApi, transactionApi } from '../services/api.js';
 import { hasAccess } from '../utils/accessPolicy.js';
 import {
@@ -62,6 +63,7 @@ const { Text, Title } = Typography;
 
 // ── Module-level data cache (survives component re-mounts) ────────────────
 let _txCache = null;
+let _txPersonnelCache = null;
 let _txRequest = null;
 
 const AVATAR_COLORS = ['#1677ff', '#0891b2', '#10b981', '#f59e0b', '#e11d48', '#7c3aed', '#0f766e', '#db2777'];
@@ -393,8 +395,9 @@ function ReceiverThreadModal({ group, open, onClose }) {
 export default function IISTransactionsPage() {
   const { user } = useAuth();
   const [messageApi, contextHolder] = message.useMessage();
-  const [transactions, setTransactions] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [transactions, setTransactions] = useState(() => _txCache || []);
+  const [personnelRows, setPersonnelRows] = useState(() => _txPersonnelCache || []);
+  const [loading, setLoading] = useState(!_txCache);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState([]);
   const [statusFilter, setStatusFilter] = useState([]);
@@ -410,7 +413,7 @@ export default function IISTransactionsPage() {
     fileFilter: [],
     matchFilter: 'all'
   });
-  const [activeTab, setActiveTab] = useState('summary');
+  const [activeTab, setActiveTab] = useState('transactions');
   const [summarySearch, setSummarySearch] = useState('');
   const [summaryEmpTypeFilter, setSummaryEmpTypeFilter] = useState([]);
   const [summaryDivFilter, setSummaryDivFilter] = useState([]);
@@ -432,6 +435,7 @@ export default function IISTransactionsPage() {
 
     if (!event && _txCache) {
       setTransactions(_txCache);
+      setPersonnelRows(_txPersonnelCache || []);
       setLoading(false);
       return;
     }
@@ -453,7 +457,9 @@ export default function IISTransactionsPage() {
       const rows = Array.isArray(storedRows) ? attachTransactionsEmployeeMatches(storedRows, employees) : [];
       const sorted = sortTransactions(rows);
       setTransactions(sorted);
+      setPersonnelRows(employees);
       _txCache = sorted;
+      _txPersonnelCache = employees;
     } catch (error) {
       if (_txCache) {
         setTransactions(_txCache);
@@ -470,7 +476,11 @@ export default function IISTransactionsPage() {
 
   useEffect(() => {
     window.addEventListener('embr3:iis-transactions-changed', loadData);
-    return () => window.removeEventListener('embr3:iis-transactions-changed', loadData);
+    window.addEventListener('embr3:iis-personnel-changed', loadData);
+    return () => {
+      window.removeEventListener('embr3:iis-transactions-changed', loadData);
+      window.removeEventListener('embr3:iis-personnel-changed', loadData);
+    };
   }, [loadData]);
 
   useEffect(() => {
@@ -521,21 +531,36 @@ export default function IISTransactionsPage() {
   }), [receiverGroups, transactions.length]);
 
   const summaryData = useMemo(() => {
-    return receiverGroups.map((group) => {
-      const pendingCount = group.transactions.length;
-      const avgDays = summaryNow ? computeAvgDaysActedUpon(group, avgDaysFormula, summaryNow) : null;
-      return {
-        key: group.key,
-        name: group.receiverEmployee?.name || group.receiverName,
-        employeeType: group.receiverEmployee?.employeeType || null,
-        division: group.receiverEmployee?.division || null,
-        section: group.receiverEmployee?.section || null,
-        pendingCount,
-        avgDays,
-        matched: Boolean(group.receiverEmployee),
-      };
-    });
-  }, [avgDaysFormula, receiverGroups, summaryNow]);
+    // Build sets for resigned lookup from live personnel data (most up-to-date)
+    const resignedEmbIds = new Set(
+      personnelRows.filter((p) => normalizeName(p.status) === 'resigned' && p.embId).map((p) => p.embId)
+    );
+    const resignedNames = new Set(
+      personnelRows.filter((p) => normalizeName(p.status) === 'resigned').map((p) => normalizeName(p.name))
+    );
+    const isResignedGroup = (group) => {
+      const embId = group.receiverEmployee?.embId;
+      const name = normalizeName(group.receiverEmployee?.name || group.receiverName);
+      return (embId && resignedEmbIds.has(embId)) || resignedNames.has(name);
+    };
+
+    return receiverGroups
+      .filter((group) => !isResignedGroup(group))
+      .map((group) => {
+        const pendingCount = group.transactions.length;
+        const avgDays = summaryNow ? computeAvgDaysActedUpon(group, avgDaysFormula, summaryNow) : null;
+        return {
+          key: group.key,
+          name: group.receiverEmployee?.name || group.receiverName,
+          employeeType: group.receiverEmployee?.employeeType || null,
+          division: group.receiverEmployee?.division || null,
+          section: group.receiverEmployee?.section || null,
+          pendingCount,
+          avgDays,
+          matched: Boolean(group.receiverEmployee),
+        };
+      });
+  }, [avgDaysFormula, personnelRows, receiverGroups, summaryNow]);
 
   const summaryEmpTypes = useMemo(() => [...new Set(summaryData.map((r) => r.employeeType).filter(Boolean))].sort(), [summaryData]);
   const summaryDivisions = useMemo(() => [...new Set(summaryData.map((r) => r.division).filter(Boolean))].sort(), [summaryData]);
@@ -550,9 +575,80 @@ export default function IISTransactionsPage() {
     }).sort((left, right) => (right.avgDays ?? -1) - (left.avgDays ?? -1));
   }, [summaryData, summarySearch, summaryEmpTypeFilter, summaryDivFilter]);
 
+  // Resigned employees enriched with their transaction summary data + receiver group
+  const resignedWithSummary = useMemo(() => {
+    const byName = {};
+    summaryData.forEach((row) => { byName[normalizeName(row.name)] = row; });
+    const groupByEmbId = {};
+    const groupByName = {};
+    receiverGroups.forEach((group) => {
+      if (group.receiverEmployee?.embId) groupByEmbId[group.receiverEmployee.embId] = group;
+      groupByName[normalizeName(group.receiverName)] = group;
+    });
+    return personnelRows
+      .filter((p) => normalizeName(p.status) === 'resigned')
+      .map((p) => {
+        const sumRow = byName[normalizeName(p.name)] || null;
+        const group = groupByEmbId[p.embId] || groupByName[normalizeName(p.name)] || null;
+        return { ...p, _summary: sumRow, _group: group };
+      });
+  }, [summaryData, personnelRows, receiverGroups]);
+
+  const txExtraColumns = useMemo(() => [
+    {
+      title: 'Pending IIS',
+      key: '_tx_pending',
+      width: 110,
+      align: 'center',
+      sorter: (a, b) => ((a._summary?.pendingCount ?? -1) - (b._summary?.pendingCount ?? -1)),
+      render: (_, rec) => {
+        if (!rec._summary) return <Text type="secondary" style={{ fontSize: 11 }}>No data</Text>;
+        const count = rec._summary.pendingCount;
+        return (
+          <Badge
+            count={count}
+            showZero
+            style={{ backgroundColor: count === 0 ? '#8c8c8c' : count <= 3 ? '#52c41a' : count <= 10 ? '#fa8c16' : '#ff4d4f' }}
+          />
+        );
+      },
+    },
+    {
+      title: 'Avg. Days (Last Acted)',
+      key: '_tx_avgDays',
+      width: 160,
+      sorter: (a, b) => ((a._summary?.avgDays ?? -1) - (b._summary?.avgDays ?? -1)),
+      render: (_, rec) => {
+        const days = rec._summary?.avgDays ?? null;
+        if (days === null) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
+        const color = days <= 7 ? 'success' : days <= 30 ? 'warning' : 'error';
+        return <Tag color={color} style={{ fontSize: 11, fontWeight: 600 }}>{days}d</Tag>;
+      },
+    },
+    canViewThreads && {
+      title: 'Transactions',
+      key: '_tx_view',
+      width: 110,
+      align: 'center',
+      fixed: 'right',
+      render: (_, rec) => {
+        if (!rec._group) return <Text type="secondary" style={{ fontSize: 11 }}>No records</Text>;
+        return (
+          <Tooltip title={`View ${rec._group.transactions.length} transaction${rec._group.transactions.length === 1 ? '' : 's'}`}>
+            <Button
+              size="small"
+              icon={<EyeOutlined />}
+              onClick={() => setSelectedGroup(rec._group)}
+            >
+              {rec._group.transactions.length}
+            </Button>
+          </Tooltip>
+        );
+      },
+    },
+  ].filter(Boolean), [canViewThreads, setSelectedGroup]);
+
   const resetFilters = () => {
-    setSearch('');
-    setTypeFilter([]);
     setStatusFilter([]);
     setFileFilter([]);
     setMatchFilter('all');
@@ -933,6 +1029,24 @@ export default function IISTransactionsPage() {
         >
           Reset
         </Button>
+        <Button
+          size="small"
+          icon={<DownloadOutlined />}
+          disabled={filteredSummaryData.length === 0}
+          onClick={() => downloadCsv(
+            filteredSummaryData.map((row) => ({
+              Name: row.name,
+              'Emp. Type': row.employeeType || '',
+              Division: row.division || '',
+              Section: row.section || '',
+              'Pending IIS': row.pendingCount,
+              'Avg. Days (Last Acted)': row.avgDays ?? '',
+            })),
+            'personnel-summary.csv'
+          )}
+        >
+          Export CSV
+        </Button>
       </div>
       <Table
         className="iis-transactions-table summary-table"
@@ -957,8 +1071,13 @@ export default function IISTransactionsPage() {
   );
 
   const pageTabItems = [
+    { key: 'transactions', label: 'Receiver Transactions', children: transactionsTabContent },
     { key: 'summary', label: 'Personnel Summary', children: summaryTabContent },
-    { key: 'transactions', label: 'Receiver Transactions', children: transactionsTabContent }
+    {
+      key: 'resigned-employees',
+      label: 'Resigned Employees',
+      children: <ResignedEmployeesTable rows={resignedWithSummary} loading={loading && !personnelRows.length} extraColumns={txExtraColumns} />
+    }
   ];
 
   return (

@@ -42,5 +42,8 @@ const iisTransactionSchema = new mongoose.Schema(
 
 iisTransactionSchema.index({ receiverName: 1, dateLastActed: -1 });
 iisTransactionSchema.index({ senderName: 1, dateLastActed: -1 });
+iisTransactionSchema.index({ updatedAt: -1 });
+iisTransactionSchema.index({ uploadedAt: -1 });
+iisTransactionSchema.index({ uploadedAt: -1, updatedAt: -1 });
 
 export default mongoose.model('IISTransaction', iisTransactionSchema);

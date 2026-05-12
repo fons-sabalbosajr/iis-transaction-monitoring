@@ -61,7 +61,11 @@ const userSchema = new mongoose.Schema(
       type: Date,
       select: false
     },
-    lastLoginAt: Date
+    lastLoginAt: Date,
+    preferences: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {}
+    }
   },
   { timestamps: true }
 );

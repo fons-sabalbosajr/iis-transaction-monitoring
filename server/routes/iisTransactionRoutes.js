@@ -1,6 +1,7 @@
 import express, { Router } from 'express';
-import { clearTransactions, getTransactions, importTransactions } from '../controllers/iisTransactionController.js';
+import { clearTransactions, getMonitoringSource, getTransactions, importTransactions, updateMonitoringSource } from '../controllers/iisTransactionController.js';
 import { protect } from '../middleware/authMiddleware.js';
+import { requireExcelMonitoringSource } from '../services/monitoringSourceService.js';
 
 const router = Router();
 
@@ -30,8 +31,10 @@ const blockGuestRawTransactions = (req, res, next) => {
 
 router.use(protect);
 
+router.get('/source-config', getMonitoringSource);
+router.put('/source-config', requireTransactionAccess('delete'), updateMonitoringSource);
 router.get('/', blockGuestRawTransactions, getTransactions);
-router.post('/import', requireTransactionAccess('edit'), express.json({ limit: '75mb' }), importTransactions);
+router.post('/import', requireTransactionAccess('edit'), requireExcelMonitoringSource, express.json({ limit: '75mb' }), importTransactions);
 router.delete('/', requireTransactionAccess('delete'), clearTransactions);
 
 export default router;

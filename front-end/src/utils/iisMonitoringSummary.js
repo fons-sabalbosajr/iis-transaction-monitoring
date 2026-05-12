@@ -1,7 +1,32 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import { normalizeName } from './iisTransactions.js';
 
 const SUMMARY_SHEET = 'AUTOMATED';
+
+const extractCellValue = (cell, defval = '') => {
+  let v = cell.value;
+  if (v === null || v === undefined) return defval;
+  if (typeof v === 'object') {
+    if ('result' in v) v = v.result;
+    else if ('richText' in v) v = v.richText.map((rt) => rt.text).join('');
+    else if ('text' in v) v = v.text;
+    else if ('error' in v) return defval;
+  }
+  return v !== null && v !== undefined ? v : defval;
+};
+
+const worksheetToArrays = (sheet, defval = '') => {
+  const rows = [];
+  const maxCol = sheet.columnCount;
+  sheet.eachRow({ includeEmpty: true }, (row) => {
+    const arr = [];
+    for (let c = 1; c <= maxCol; c++) {
+      arr.push(extractCellValue(row.getCell(c), defval));
+    }
+    rows.push(arr);
+  });
+  return rows;
+};
 
 const toDate = (value) => {
   if (!value) return null;
@@ -28,12 +53,13 @@ export const getLatestPendingEntry = (row) => {
     .sort((left, right) => new Date(right.date) - new Date(left.date))[0] || null;
 };
 
-export const parseMonitoringSummaryWorkbook = (buffer, fileName) => {
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
-  const sheet = workbook.Sheets[SUMMARY_SHEET];
+export const parseMonitoringSummaryWorkbook = async (buffer, fileName) => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+  const sheet = workbook.getWorksheet(SUMMARY_SHEET);
   if (!sheet) throw new Error(`Sheet "${SUMMARY_SHEET}" was not found in this workbook.`);
 
-  const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+  const rawRows = worksheetToArrays(sheet, '');
   const headerIndex = rawRows.findIndex((row) =>
     String(row[0]).toLowerCase().includes('no') &&
     String(row[1]).toLowerCase().includes('name') &&

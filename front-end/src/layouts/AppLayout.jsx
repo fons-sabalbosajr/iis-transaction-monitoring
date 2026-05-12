@@ -25,11 +25,11 @@ import ProfileModal from '../components/ProfileModal.jsx';
 import TransactionUploadModal from '../components/TransactionUploadModal.jsx';
 import { useAuth } from '../context/useAuth.js';
 import { useTheme } from '../context/ThemeContext.jsx';
-import { personnelApi } from '../services/api.js';
+import { personnelApi, transactionApi } from '../services/api.js';
 import { addAppNotification, listAppNotifications, markAllNotificationsRead } from '../utils/appNotifications.js';
 import { canEdit, hasAccess } from '../utils/accessPolicy.js';
 
-const { Header, Sider, Content } = Layout;
+const { Header, Sider, Content, Footer } = Layout;
 const { useBreakpoint } = Grid;
 const { Text } = Typography;
 
@@ -38,6 +38,8 @@ export default function AppLayout() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [sysNotifs, setSysNotifs] = useState([]);
+  const [currentTime, setCurrentTime] = useState(() => new Date());
+  const [sourceConfig, setSourceConfig] = useState({ mode: 'excel', label: 'Excel Uploading' });
   const { user, logout } = useAuth();
   const { isDark, toggleMode } = useTheme();
   const screens = useBreakpoint();
@@ -45,9 +47,16 @@ export default function AppLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const canUploadTransactions = canEdit(user, 'iis_transactions_upload');
+  const isIisSourceMode = sourceConfig.mode === 'iis';
   const canViewSettings = hasAccess(user, 'page_settings');
   const canCheckHrpms = canEdit(user, 'iis_personnel_sync');
   const isGuestUser = user?.role === 'guest';
+
+  // Live clock
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   // One-time HRPMS connection check on mount
   useEffect(() => {
@@ -67,6 +76,18 @@ export default function AppLayout() {
     window.addEventListener('embr3:notifications-changed', refreshNotifications);
     return () => window.removeEventListener('embr3:notifications-changed', refreshNotifications);
   }, [canCheckHrpms]);
+
+  useEffect(() => {
+    const loadSourceConfig = () => {
+      transactionApi.getSourceConfig()
+        .then((res) => setSourceConfig(res.data || { mode: 'excel', label: 'Excel Uploading' }))
+        .catch(() => setSourceConfig({ mode: 'excel', label: 'Excel Uploading' }));
+    };
+    const handleSourceChanged = (event) => setSourceConfig(event.detail || { mode: 'excel', label: 'Excel Uploading' });
+    loadSourceConfig();
+    window.addEventListener('embr3:monitoring-source-changed', handleSourceChanged);
+    return () => window.removeEventListener('embr3:monitoring-source-changed', handleSourceChanged);
+  }, []);
 
   const [openMenuKeys, setOpenMenuKeys] = useState([]);
 
@@ -211,7 +232,7 @@ export default function AppLayout() {
         <div className="sider-brand">
           <BrandLogo compact={collapsed && !isMobile} />
         </div>
-        {canUploadTransactions && (
+        {canUploadTransactions && !isIisSourceMode && (
           <div className="sider-upload-slot">
             <Tooltip title={collapsed && !isMobile ? 'Upload Extracted Data' : ''} placement="right">
               <Button
@@ -224,6 +245,17 @@ export default function AppLayout() {
                 {(!collapsed || isMobile) && 'Upload Extracted Data'}
               </Button>
             </Tooltip>
+          </div>
+        )}
+        {canUploadTransactions && isIisSourceMode && (
+          <div className="sider-source-card">
+            <CloudServerOutlined className="sider-source-card-icon" />
+            {(!collapsed || isMobile) && (
+              <div className="sider-source-card-copy">
+                <span>IIS Source Active</span>
+                <small>Latest data is fetched from IIS.</small>
+              </div>
+            )}
           </div>
         )}
         <Menu
@@ -252,6 +284,14 @@ export default function AppLayout() {
 
           {/* Right: actions pushed to far right */}
           <div className="header-actions">
+            <div className="header-datetime">
+              <span className="header-datetime-date">
+                {currentTime.toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: '2-digit', year: 'numeric' })}
+              </span>
+              <span className="header-datetime-time">
+                {currentTime.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            </div>
             <Tooltip title={isDark ? 'Switch to Light' : 'Switch to Dark'}>
               <Button
                 shape="circle"
@@ -287,6 +327,13 @@ export default function AppLayout() {
         <Content className="page-content">
           <Outlet />
         </Content>
+
+        <Footer className="dashboard-footer">
+          <div className="dashboard-footer-inner">
+            <span className="dashboard-footer-brand">EMBR3 &mdash; IIS Transaction Monitoring System</span>
+            <span className="dashboard-footer-copy">&copy; {new Date().getFullYear()} Environmental Management Bureau. All rights reserved.</span>
+          </div>
+        </Footer>
       </Layout>
 
       <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />

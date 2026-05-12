@@ -22,6 +22,7 @@
     "cookie-parser": "latest",
     "cors": "latest",
     "dotenv": "latest",
+    "exceljs": "^4.4.0",
     "express": "latest",
     "express-rate-limit": "latest",
     "express-validator": "latest",
@@ -31,6 +32,7 @@
     "mongoose": "latest",
     "morgan": "latest",
     "nodemailer": "latest",
+    "playwright": "^1.59.1",
     "xss": "latest"
   },
   "devDependencies": {

@@ -14,12 +14,12 @@
     "@vitejs/plugin-react": "latest",
     "antd": "latest",
     "axios": "latest",
+    "exceljs": "^4.4.0",
     "framer-motion": "latest",
     "react": "latest",
     "react-dom": "latest",
     "react-router-dom": "latest",
-    "sweetalert2": "latest",
-    "xlsx": "^0.18.5"
+    "sweetalert2": "latest"
   },
   "devDependencies": {
     "@eslint/js": "latest",

@@ -4,13 +4,17 @@ import {
   ArrowUpOutlined,
   BarChartOutlined,
   CalculatorOutlined,
+  CaretRightOutlined,
   DatabaseOutlined,
+  ExpandAltOutlined,
   FieldTimeOutlined,
   FilterOutlined,
   LineChartOutlined,
+  PauseOutlined,
   ReloadOutlined,
   RiseOutlined,
   SafetyCertificateOutlined,
+  StarOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
 import {
@@ -31,10 +35,11 @@ import {
   Typography,
   message,
 } from "antd";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { dashboardApi, getApiMessage, monitoringApi } from "../services/api.js";
+import { dashboardApi, getApiMessage, monitoringApi, personnelApi } from "../services/api.js";
+import { useAuth } from "../context/useAuth.js";
 import {
   DASHBOARD_SETTINGS_CHANGED_EVENT,
   loadDashboardSettings,
@@ -53,7 +58,7 @@ const DIVISIONS = [
   },
   {
     code: "EMED",
-    label: "Environmental Management and Enforcement Division",
+    label: "Environmental Monitoring and Enforcement Division",
     color: "#0f766e",
     icon: <SafetyCertificateOutlined />,
   },
@@ -69,6 +74,12 @@ const DIVISIONS = [
     color: "#7c3aed",
     icon: <ApartmentOutlined />,
   },
+  {
+    code: "SPECIALIZED TEAM",
+    label: "Specialized Team",
+    color: "#e11d48",
+    icon: <StarOutlined />,
+  },
 ];
 
 const DIVISION_ALIASES = {
@@ -78,7 +89,11 @@ const DIVISION_ALIASES = {
     "communityprogramsdivision",
     "communityprogramdivision",
   ],
-  EMED: ["emed", "environmentalmanagementandenforcementdivision"],
+  EMED: [
+    "emed",
+    "environmentalmanagementandenforcementdivision",
+    "environmentalmonitoringandenforcementdivision",
+  ],
   FAD: [
     "fad",
     "financeandadministrativedivision",
@@ -90,7 +105,23 @@ const DIVISION_ALIASES = {
     "officeregionaldirector",
     "operationsresearchdivision",
   ],
+  "SPECIALIZED TEAM": [
+    "specializedteam",
+    "genderanddevelopmentsection",
+    "specializedteams",
+  ],
 };
+
+// Parse VITE_DIVISION_ACRONYMS: maps full division names → codes (for direct lookup)
+const _rawDivAcronyms = import.meta.env.VITE_DIVISION_ACRONYMS || "{}";
+let DIVISION_NAME_MAP = {};
+try {
+  DIVISION_NAME_MAP = JSON.parse(
+    _rawDivAcronyms.replace(/,\s*([}\]])/g, "$1"),
+  );
+} catch {
+  // fallback: rely solely on DIVISION_ALIASES compact matching
+}
 
 const CHART_COLORS = [
   "#1677ff",
@@ -103,12 +134,66 @@ const CHART_COLORS = [
   "#c2410c",
 ];
 
+// Parse VITE_SECTION_OR_UNIT_ACRONYMS from env (handles trailing commas in JSON)
+const _rawAcronyms = import.meta.env.VITE_SECTION_OR_UNIT_ACRONYMS || "{}";
+let SECTION_ACRONYMS = {};
+try {
+  SECTION_ACRONYMS = JSON.parse(
+    _rawAcronyms.replace(/,\s*([}\]])/g, "$1"),
+  );
+} catch {
+  // fallback: empty map; acronym normalization is handled server-side
+}
+
+// Parse VITE_SECTION_DIVISION_MAP: maps section acronym → division code
+const _rawSectionDivMap = import.meta.env.VITE_SECTION_DIVISION_MAP || "{}";
+let SECTION_DIVISION_MAP = {};
+try {
+  SECTION_DIVISION_MAP = JSON.parse(
+    _rawSectionDivMap.replace(/,\s*([}\]])/g, "$1"),
+  );
+} catch { /* fallback: no grouping */ }
+
+/**
+ * Returns grouped Select options for sections, organized by division.
+ * Sections not in SECTION_DIVISION_MAP appear under "Other".
+ */
+const buildGroupedSectionOptions = (sections) => {
+  const groups = {};
+  const ungrouped = [];
+  sections.forEach((section) => {
+    const div = SECTION_DIVISION_MAP[section];
+    if (div) {
+      if (!groups[div]) groups[div] = [];
+      groups[div].push({ value: section, label: section });
+    } else {
+      ungrouped.push({ value: section, label: section });
+    }
+  });
+  const result = Object.entries(groups).map(([div, opts]) => ({
+    label: div,
+    options: opts,
+  }));
+  if (ungrouped.length) result.push({ label: "Other", options: ungrouped });
+  return result;
+};
+
+/**
+ * Normalizes a section name using VITE_SECTION_OR_UNIT_ACRONYMS.
+ * Converts full names to their acronyms so they match data_viz_unit columns.
+ */
+const normalizeSection = (name) => {
+  const trimmed = String(name || "").trim();
+  return SECTION_ACRONYMS[trimmed] || trimmed;
+};
+
 const EMPTY_TRANSACTION_SUMMARY = {
   totalTransactions: 0,
   previousTotalTransactions: 0,
   latestUploadCount: 0,
   latestTime: 0,
   trend: [],
+  unitTrend: [],
   transactionSections: [],
 };
 
@@ -142,16 +227,26 @@ const safeDateTime = (value) => {
   return Number.isNaN(fallback) ? 0 : fallback;
 };
 const divisionCode = (value = "") => {
-  const normalized = compact(value);
+  const trimmed = String(value || "").trim();
+  // 1. Direct full-name lookup via VITE_DIVISION_ACRONYMS env map
+  if (DIVISION_NAME_MAP[trimmed]) return DIVISION_NAME_MAP[trimmed];
+  // 2. Compact alias lookup (handles abbreviations / partial names)
+  const normalized = compact(trimmed);
   return (
     DIVISIONS.find((division) =>
-      DIVISION_ALIASES[division.code].some((alias) =>
+      DIVISION_ALIASES[division.code]?.some((alias) =>
         normalized.includes(alias),
       ),
     )?.code || "OTHER"
   );
 };
 const sectionName = (value) => String(value || "").trim() || "Unassigned";
+const sectionKey = (value = "") => compact(sectionName(value));
+const resolveSectionName = (sections = [], target = "") => {
+  const key = sectionKey(target);
+  if (!key) return "";
+  return sections.find((section) => sectionKey(section) === key) || target;
+};
 const getPastHistory = (row) =>
   (Array.isArray(row?.pendingHistory) ? row.pendingHistory : [])
     .filter(
@@ -269,41 +364,22 @@ const buildSectionSummary = (rows = []) => {
     .sort((left, right) => right.current - left.current);
 };
 
-const buildWeeklySummaryTrend = (rows = [], filters = {}) => {
-  const buckets = new Map();
-  rows.forEach((row) => {
-    if (filters.division !== "all" && row.divisionCode !== filters.division)
-      return;
-    if (filters.section !== "all" && row.section !== filters.section) return;
-
-    row.history.forEach((entry) => {
-      const time = safeDateTime(entry.date);
-      if (!time || time > Date.now()) return;
-      const count = toNumber(entry.count);
-      const key = new Date(time).toISOString().slice(0, 10);
-      if (!buckets.has(key)) {
-        buckets.set(key, {
-          key,
-          label: formatDate(time),
-          shortLabel: formatTrendDate(time),
-          count: 0,
-          time,
-        });
-      }
-      buckets.get(key).count += count;
-    });
+const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
+  const sectionNames = new Map();
+  const addSection = (section) => {
+    const name = sectionName(section);
+    const key = sectionKey(name);
+    if (key && !sectionNames.has(key)) sectionNames.set(key, name);
+  };
+  sections.forEach((item) => addSection(item.section));
+  months.forEach((month) => {
+    Object.keys(month.sections || {}).forEach(addSection);
   });
 
-  return [...buckets.values()]
-    .sort((left, right) => left.time - right.time)
-    .filter((point) => point.count > 0);
-};
-
-const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
-  const targetSections =
-    filters.section === "all"
-      ? sections.map((item) => item.section)
-      : [filters.section];
+  const availableSections = [...sectionNames.values()];
+  const targetSections = filters.section === "all"
+    ? availableSections
+    : [resolveSectionName(availableSections, filters.section)];
 
   const series = targetSections.filter(Boolean).map((section, index) => ({
     section,
@@ -318,19 +394,25 @@ const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
       values: Object.fromEntries(
         series.map((item) => [
           item.section,
-          toNumber(month.sections?.[item.section]),
+          toNumber(
+            Object.entries(month.sections || {}).find(
+              ([section]) => sectionKey(section) === sectionKey(item.section),
+            )?.[1],
+          ),
         ]),
       ),
     }))
     .filter((point) =>
       series.some((item) => toNumber(point.values[item.section]) > 0),
-    );
+    )
+    .sort((a, b) => a.key.localeCompare(b.key));
 
   return { points, series };
 };
 
 let _dashboardCache = null;
 let _dashboardRequest = null;
+const DASHBOARD_REFRESH_MS = 10000;
 
 function SectionCountChart({ data }) {
   if (!data.length)
@@ -344,7 +426,7 @@ function SectionCountChart({ data }) {
 
   return (
     <div className="section-count-chart">
-      {data.slice(0, 6).map((item, index) => (
+      {data.map((item, index) => (
         <motion.div
           className="section-count-row"
           key={item.section}
@@ -388,7 +470,7 @@ function AvgDaysChart({ data }) {
 
   return (
     <div className="avg-days-chart">
-      {data.slice(0, 6).map((item, index) => (
+      {data.map((item, index) => (
         <motion.div
           className="avg-days-row"
           key={item.section}
@@ -398,9 +480,6 @@ function AvgDaysChart({ data }) {
         >
           <div className="avg-days-label">
             <Text strong>{item.section}</Text>
-            <Text type="secondary">
-              {item.employees} employee{item.employees === 1 ? "" : "s"}
-            </Text>
           </div>
           <div className="avg-days-track">
             <span
@@ -614,6 +693,22 @@ function TopPendingPersonnel({ data }) {
   );
 }
 
+function AvgDaysInline({ value, count, loading }) {
+  const days = toNumber(value);
+  const bg = days <= 7 ? "#10b981" : days <= 30 ? "#f59e0b" : "#e11d48";
+  const statusLabel = days <= 7 ? "Fast" : days <= 30 ? "Moderate" : "Slow";
+  if (loading && !count) return null;
+  return (
+    <Tooltip title={`Grand avg. days acted upon — from ${formatNumber(count)} IIS account${count === 1 ? "" : "s"}`}>
+      <div className="avg-days-inline" style={{ background: bg, borderLeft: "none", borderRadius: 6, padding: "3px 8px", gap: 5 }}>
+        <FieldTimeOutlined style={{ color: "#fff", fontSize: 13 }} />
+        <strong style={{ color: "#fff", fontSize: 13 }}>{days.toFixed(1)}d</strong>
+        <span className="avg-days-inline-label" style={{ color: "#fff", background: "rgba(0,0,0,0.18)" }}>{statusLabel}</span>
+      </div>
+    </Tooltip>
+  );
+}
+
 function GeneralAvgDaysGauge({ value, count }) {
   const maxDays = 60;
   const pct = Math.min(100, (toNumber(value) / maxDays) * 100);
@@ -679,167 +774,284 @@ function GeneralAvgDaysGauge({ value, count }) {
   );
 }
 
-function MonthlySectionTrendChart({ data, defaultSection = "all" }) {
-  // null means "follow the default setting"; set to a value when user picks manually
-  const [override, setOverride] = useState(null);
+const SECTION_CYCLE_MS = 10000;
 
-  // Reset manual override whenever the saved default changes (settings saved mid-session)
+function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = [], sectionTotals = [] }) {
+  const [override, setOverride] = useState(null);
+  const [autoIdx, setAutoIdx] = useState(0);
+  const [isAutoPlaying, setIsAutoPlaying] = useState(true);
+  const autoTimerRef = useRef(null);
+
+  // Reset to auto-play when the saved default changes
   const prevDefaultRef = useRef(defaultSection);
   useEffect(() => {
     if (defaultSection !== prevDefaultRef.current) {
       prevDefaultRef.current = defaultSection;
       setOverride(null);
+      setIsAutoPlaying(true);
+      setAutoIdx(0);
     }
   }, [defaultSection]);
 
-  // Reactively resolve the active section: prefer manual override, else use the saved default.
-  // Falls back to "all" if the target section isn't present in the current data.
+  const cyclableSections = data.series.map((s) => s.section);
+
+  // Clamp autoIdx when series shrinks
+  useEffect(() => {
+    if (cyclableSections.length > 0) {
+      setAutoIdx((prev) => (prev >= cyclableSections.length ? 0 : prev));
+    }
+  }, [cyclableSections.length]);
+
+  // Auto-cycle interval
+  useEffect(() => {
+    clearInterval(autoTimerRef.current);
+    if (!isAutoPlaying || cyclableSections.length <= 1) return;
+    autoTimerRef.current = setInterval(() => {
+      setAutoIdx((prev) => (prev + 1) % cyclableSections.length);
+    }, SECTION_CYCLE_MS);
+    return () => clearInterval(autoTimerRef.current);
+  }, [isAutoPlaying, cyclableSections.length]);
+
+  // Which section to show
   const focusSection = useMemo(() => {
+    if (isAutoPlaying && cyclableSections.length > 0) {
+      return cyclableSections[Math.min(autoIdx, cyclableSections.length - 1)];
+    }
     const candidate = override !== null ? override : defaultSection;
-    if (!candidate || candidate === "all") return "all";
-    return data.series.some((s) => s.section === candidate) ? candidate : "all";
-  }, [override, defaultSection, data.series]);
+    if (!candidate || candidate === "all") return cyclableSections[0] || "all";
+    const match = data.series.find((s) => sectionKey(s.section) === sectionKey(candidate));
+    return match ? match.section : cyclableSections[0] || "all";
+  }, [isAutoPlaying, autoIdx, cyclableSections, override, defaultSection, data.series]);
 
-  const displayedSeries =
-    focusSection === "all"
-      ? data.series
-      : data.series.filter((s) => s.section === focusSection);
+  const handleUserSelect = (val) => {
+    if (!val || val === "all") {
+      setOverride(null);
+      setIsAutoPlaying(true);
+      setAutoIdx(0);
+    } else {
+      setOverride(val);
+      setIsAutoPlaying(false);
+    }
+  };
 
-  if (!data.points.length || !data.series.length)
+  const togglePlay = () => {
+    if (isAutoPlaying) {
+      setIsAutoPlaying(false);
+    } else {
+      setOverride(null);
+      setIsAutoPlaying(true);
+      setAutoIdx(0);
+    }
+  };
+
+  const dropdownValue = isAutoPlaying
+    ? cyclableSections[Math.min(autoIdx, cyclableSections.length - 1)] || "all"
+    : override || "all";
+
+  const displayedSeries = data.series.filter(
+    (s) => sectionKey(s.section) === sectionKey(focusSection),
+  );
+
+  const shownPoints = data.points.filter((point) =>
+    displayedSeries.some((s) => toNumber(point.values[s.section]) > 0),
+  );
+
+  if (!data.series.length)
     return (
-      <Empty
-        image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description="No monthly section trend yet"
-      />
+      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No monthly section trend yet" />
     );
 
   const width = 720;
   const height = 112;
   const padX = 30;
   const padY = 24;
-  const max = Math.max(
-    ...data.points.flatMap((point) =>
-      displayedSeries.map((item) => toNumber(point.values[item.section])),
-    ),
-    1,
-  );
-  const xStep =
-    data.points.length > 1 ? (width - padX * 2) / (data.points.length - 1) : 0;
+  const max = shownPoints.length
+    ? Math.max(
+        ...shownPoints.flatMap((point) =>
+          displayedSeries.map((item) => toNumber(point.values[item.section])),
+        ),
+        1,
+      )
+    : 1;
+  const xStep = shownPoints.length > 1 ? (width - padX * 2) / (shownPoints.length - 1) : 0;
+
+  const currentSeriesItem = displayedSeries[0];
+  const currentTotal = currentSeriesItem
+    ? sectionTotals.find((s) => sectionKey(s.section) === sectionKey(currentSeriesItem.section))?.count
+    : null;
 
   return (
     <div className="monthly-section-trend">
       <div className="monthly-section-trend-controls">
         <div className="monthly-section-legend">
-          {displayedSeries.map((item) => (
-            <span key={item.section}>
-              <i style={{ background: item.color }} />
-              {item.section}
-            </span>
+          {currentSeriesItem && (
+            <motion.span
+              key={currentSeriesItem.section}
+              initial={{ opacity: 0, x: -8 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.3 }}
+            >
+              <i style={{ background: currentSeriesItem.color }} />
+              {currentSeriesItem.section}
+              {currentTotal != null && (
+                <strong style={{ marginLeft: 3 }}>({formatNumber(currentTotal)} total)</strong>
+              )}
+            </motion.span>
+          )}
+        </div>
+        <Space size={4}>
+          {cyclableSections.length > 1 && (
+            <Tooltip title={isAutoPlaying ? "Pause auto-cycle" : "Resume auto-cycle"}>
+              <Button
+                size="small"
+                type="text"
+                icon={isAutoPlaying ? <PauseOutlined /> : <CaretRightOutlined />}
+                onClick={togglePlay}
+                style={{ fontSize: 11 }}
+              />
+            </Tooltip>
+          )}
+          <Select
+            size="small"
+            value={dropdownValue}
+            onChange={handleUserSelect}
+            style={{ minWidth: 180, flexShrink: 0 }}
+            showSearch
+            filterOption={(input, option) =>
+              String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())
+            }
+            options={[
+              { value: "all", label: isAutoPlaying ? "⟳ Auto-cycling…" : "Auto-cycle All" },
+              ...[
+                ...new Map([
+                  ...data.series.map((s) => [sectionKey(s.section), s.section]),
+                  ...allSections.map((s) => [sectionKey(s), s]),
+                ]).values(),
+              ]
+                .sort()
+                .map((s) => ({ value: s, label: s })),
+            ]}
+          />
+        </Space>
+      </div>
+
+      {cyclableSections.length > 1 && (
+        <div className="section-auto-dots">
+          {cyclableSections.map((sec, i) => (
+            <button
+              key={sec}
+              className={`section-auto-dot${
+                sectionKey(sec) === sectionKey(focusSection) ? " active" : ""
+              }`}
+              onClick={() => handleUserSelect(sec)}
+              title={sec}
+              style={{ background: sectionKey(sec) === sectionKey(focusSection) ? data.series[i]?.color : undefined }}
+            />
           ))}
         </div>
-        <Select
-          size="small"
-          value={focusSection}
-          onChange={setOverride}
-          style={{ minWidth: 170, flexShrink: 0 }}
-          options={[
-            { value: "all", label: "All Sections" },
-            ...data.series.map((item) => ({
-              value: item.section,
-              label: item.section,
-            })),
-          ]}
-        />
-      </div>
-      <svg
-        className="trend-chart monthly-section-chart"
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label="Monthly section trend"
-      >
-        {[0, 0.5, 1].map((tick) => (
-          <line
-            key={tick}
-            x1={padX}
-            x2={width - padX}
-            y1={padY + tick * (height - padY * 2)}
-            y2={padY + tick * (height - padY * 2)}
-            className="trend-grid-line"
-          />
-        ))}
-        {displayedSeries.map((item, seriesIndex) => {
-          const points = data.points.map((point, index) => {
-            const x = padX + index * xStep;
-            const y =
-              height -
-              padY -
-              (toNumber(point.values[item.section]) / max) *
-                (height - padY * 2);
-            return {
-              ...point,
-              x,
-              y,
-              count: toNumber(point.values[item.section]),
-            };
-          });
-          return (
-            <g key={item.section}>
-              <motion.polyline
-                points={points
-                  .map((point) => `${point.x},${point.y}`)
-                  .join(" ")}
-                fill="none"
-                stroke={item.color}
-                className="monthly-section-line"
-                initial={{ pathLength: 0, opacity: 0 }}
-                animate={{ pathLength: 1, opacity: 1 }}
-                transition={{ duration: 0.75, delay: seriesIndex * 0.08 }}
-              />
-              {points.map((point) => (
-                <g key={`${item.section}-${point.key}`}>
-                  {point.count > 0 && (
-                    <text
-                      x={point.x}
-                      y={point.y - 7}
-                      textAnchor="middle"
-                      className="trend-data-label"
-                      fill={item.color}
-                    >
-                      {formatNumber(point.count)}
-                    </text>
-                  )}
-                  <circle
-                    cx={point.x}
-                    cy={point.y}
-                    r="3"
-                    fill="#fff"
-                    stroke={item.color}
-                    strokeWidth="2"
-                  >
-                    <title>{`${item.section} ${point.label}: ${formatNumber(point.count)}`}</title>
-                  </circle>
-                </g>
+      )}
+
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={focusSection}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={{ duration: 0.3 }}
+        >
+          {shownPoints.length === 0 ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`No data for ${focusSection}`} style={{ margin: "12px 0" }} />
+          ) : (
+            <svg
+              className="trend-chart monthly-section-chart"
+              viewBox={`0 0 ${width} ${height}`}
+              role="img"
+              aria-label="Monthly section trend"
+            >
+              {[0, 0.5, 1].map((tick) => (
+                <line
+                  key={tick}
+                  x1={padX}
+                  x2={width - padX}
+                  y1={padY + tick * (height - padY * 2)}
+                  y2={padY + tick * (height - padY * 2)}
+                  className="trend-grid-line"
+                />
               ))}
-            </g>
-          );
-        })}
-        {data.points.map((point, index) => (
-          <text
-            key={point.key}
-            x={padX + index * xStep}
-            y={height - 5}
-            textAnchor="middle"
-            className="trend-label"
-          >
-            {point.shortLabel}
-          </text>
-        ))}
-      </svg>
+              {displayedSeries.map((item) => {
+                const points = shownPoints.map((point, index) => {
+                  const x = padX + index * xStep;
+                  const y =
+                    height -
+                    padY -
+                    (toNumber(point.values[item.section]) / max) * (height - padY * 2);
+                  return { ...point, x, y, count: toNumber(point.values[item.section]) };
+                });
+                return (
+                  <g key={item.section}>
+                    <motion.polyline
+                      points={points.map((p) => `${p.x},${p.y}`).join(" ")}
+                      fill="none"
+                      stroke={item.color}
+                      className="monthly-section-line"
+                      initial={{ pathLength: 0, opacity: 0 }}
+                      animate={{ pathLength: 1, opacity: 1 }}
+                      transition={{ duration: 0.6 }}
+                    />
+                    {points.map((point, pidx) => (
+                      <g key={`${item.section}-${point.key}`}>
+                        {pidx === points.length - 1 && (
+                          <circle cx={point.x} cy={point.y} r="3" fill={item.color} style={{ pointerEvents: "none" }}>
+                            <animate attributeName="r" from="3" to="13" dur="1.8s" repeatCount="indefinite" />
+                            <animate attributeName="opacity" from="0.55" to="0" dur="1.8s" repeatCount="indefinite" />
+                          </circle>
+                        )}
+                        {point.count > 0 && (
+                          <text
+                            x={point.x}
+                            y={point.y - 7}
+                            textAnchor="middle"
+                            className="trend-data-label"
+                            fill={item.color}
+                          >
+                            {formatNumber(point.count)}
+                          </text>
+                        )}
+                        <circle
+                          cx={point.x}
+                          cy={point.y}
+                          r="3"
+                          fill="#fff"
+                          stroke={item.color}
+                          strokeWidth="2"
+                        >
+                          <title>{`${item.section} ${point.label}: ${formatNumber(point.count)}`}</title>
+                        </circle>
+                      </g>
+                    ))}
+                  </g>
+                );
+              })}
+              {shownPoints.map((point, index) => (
+                <text
+                  key={point.key}
+                  x={padX + index * xStep}
+                  y={height - 5}
+                  textAnchor="middle"
+                  className="trend-label"
+                >
+                  {point.shortLabel}
+                </text>
+              ))}
+            </svg>
+          )}
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 }
 
-function TrendLineChart({ data, scopeLabel }) {
+function TrendLineChart({ data }) {
   if (!data.length)
     return (
       <Empty
@@ -928,8 +1140,14 @@ function TrendLineChart({ data, scopeLabel }) {
           animate={{ pathLength: 1, opacity: 1 }}
           transition={{ duration: 0.8, delay: 0.1 }}
         />
-        {points.map((point) => (
+        {points.map((point, idx) => (
           <g key={point.key}>
+            {idx === points.length - 1 && (
+              <circle cx={point.x} cy={point.y} r="4" className="trend-dot-pulse">
+                <animate attributeName="r" from="4" to="18" dur="1.8s" repeatCount="indefinite" />
+                <animate attributeName="opacity" from="0.55" to="0" dur="1.8s" repeatCount="indefinite" />
+              </circle>
+            )}
             <text
               x={point.x}
               y={point.y - 8}
@@ -955,7 +1173,7 @@ function TrendLineChart({ data, scopeLabel }) {
       <div className="trend-chart-legend">
         <span>
           <i className="legend-monthly" />
-          Weekly summary count
+          Monthly total IIS transactions
         </span>
         {showCumulative && (
           <span>
@@ -963,9 +1181,6 @@ function TrendLineChart({ data, scopeLabel }) {
             Cumulative total
           </span>
         )}
-        <span>
-          Scope: <strong>{scopeLabel}</strong>
-        </span>
         <span>
           Latest: <strong>{formatNumber(data[data.length - 1]?.count)}</strong>
         </span>
@@ -982,9 +1197,23 @@ function TrendLineChart({ data, scopeLabel }) {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const dashboardRunRef = useRef(0);
   const [dashboardSettings, setDashboardSettings] = useState(() =>
     loadDashboardSettings(),
   );
+  // When the user logs in, apply their server-saved preferences so the setting
+  // persists across logout/login and across different browsers/devices.
+  useEffect(() => {
+    const serverSection = user?.preferences?.dashboardSettings?.defaultTrendSection;
+    if (serverSection !== undefined && serverSection !== null) {
+      setDashboardSettings((prev) => {
+        if (prev.defaultTrendSection === serverSection) return prev;
+        const next = { ...prev, defaultTrendSection: serverSection };
+        return next;
+      });
+    }
+  }, [user?.preferences?.dashboardSettings?.defaultTrendSection]);
   useEffect(() => {
     const handler = (e) =>
       setDashboardSettings(e.detail || loadDashboardSettings());
@@ -998,12 +1227,14 @@ export default function DashboardPage() {
     () =>
       _dashboardCache || {
         monitoringRows: [],
+        personnelRows: [],
         transactionSummary: EMPTY_TRANSACTION_SUMMARY,
       },
   );
   const [loading, setLoading] = useState(!_dashboardCache);
   const [error, setError] = useState("");
   const [detail, setDetail] = useState(null);
+  const [chartModal, setChartModal] = useState(null);
   const [filters, setFilters] = useState({
     division: "all",
     section: "all",
@@ -1015,6 +1246,8 @@ export default function DashboardPage() {
 
   const loadDashboard = useCallback(
     async ({ forceRefresh = false, silent = false } = {}) => {
+      const runId = dashboardRunRef.current + 1;
+      dashboardRunRef.current = runId;
       const hasCache = Boolean(_dashboardCache);
       if (!forceRefresh && hasCache) {
         setDashboardData(_dashboardCache);
@@ -1029,12 +1262,13 @@ export default function DashboardPage() {
           _dashboardRequest = Promise.allSettled([
             monitoringApi.getAll(),
             dashboardApi.getAnalytics(),
+            personnelApi.getAll(),
           ]).finally(() => {
             _dashboardRequest = null;
           });
         }
 
-        const [monitoringResult, transactionSummaryResult] =
+        const [monitoringResult, transactionSummaryResult, personnelResult] =
           await _dashboardRequest;
         if (
           monitoringResult.status === "rejected" &&
@@ -1049,6 +1283,10 @@ export default function DashboardPage() {
             monitoringResult.status === "fulfilled"
               ? monitoringResult.value.data.data || []
               : _dashboardCache?.monitoringRows || [],
+          personnelRows:
+            personnelResult.status === "fulfilled"
+              ? personnelResult.value.data.data || []
+              : _dashboardCache?.personnelRows || [],
           transactionSummary:
             transactionSummaryResult.status === "fulfilled"
               ? {
@@ -1059,6 +1297,7 @@ export default function DashboardPage() {
                 EMPTY_TRANSACTION_SUMMARY,
         };
 
+        if (runId !== dashboardRunRef.current) return;
         _dashboardCache = nextData;
         setDashboardData(nextData);
 
@@ -1101,9 +1340,11 @@ export default function DashboardPage() {
     const refreshIfVisible = () => {
       if (!document.hidden) loadDashboard({ forceRefresh: true, silent: true });
     };
-    const intervalId = window.setInterval(refreshIfVisible, 30000);
+    const intervalId = window.setInterval(refreshIfVisible, DASHBOARD_REFRESH_MS);
     window.addEventListener("embr3:iis-monitoring-summary-changed", refresh);
     window.addEventListener("embr3:iis-transactions-changed", refresh);
+    window.addEventListener("focus", refreshIfVisible);
+    window.addEventListener("online", refreshIfVisible);
     document.addEventListener("visibilitychange", refreshIfVisible);
     return () => {
       window.clearInterval(intervalId);
@@ -1112,12 +1353,30 @@ export default function DashboardPage() {
         refresh,
       );
       window.removeEventListener("embr3:iis-transactions-changed", refresh);
+      window.removeEventListener("focus", refreshIfVisible);
+      window.removeEventListener("online", refreshIfVisible);
       document.removeEventListener("visibilitychange", refreshIfVisible);
     };
   }, [loadDashboard]);
 
   const analytics = useMemo(() => {
-    const allMonitoringDetails = dashboardData.monitoringRows.map((row) => {
+    const resignedNames = new Set(
+      dashboardData.personnelRows
+        .filter((p) => normalizeName(p.status) === "resigned")
+        .map((p) => normalizeName(p.name)),
+    );
+    const resignedEmbIds = new Set(
+      dashboardData.personnelRows
+        .filter((p) => normalizeName(p.status) === "resigned" && p.embId)
+        .map((p) => p.embId),
+    );
+    const isResigned = (row) =>
+      (row.embId && resignedEmbIds.has(row.embId)) ||
+      resignedNames.has(normalizeName(row.employeeName));
+
+    const allMonitoringDetails = dashboardData.monitoringRows
+      .filter((row) => !isResigned(row))
+      .map((row) => {
       const history = getPastHistory(row);
       const latest = history[history.length - 1] || null;
       const previous = history[history.length - 2] || null;
@@ -1126,7 +1385,7 @@ export default function DashboardPage() {
         employeeName: row.employeeName || "Unassigned employee",
         division: row.division || "Unassigned",
         divisionCode: divisionCode(row.division),
-        section: sectionName(row.section),
+        section: sectionName(normalizeSection(row.section)),
         current: toNumber(latest?.count ?? row.latestPendingCount),
         previous: toNumber(previous?.count),
         averageDays: toNumber(row.averageDaysFromLastActed),
@@ -1135,14 +1394,32 @@ export default function DashboardPage() {
       };
     });
 
+    const transactionSummary =
+      dashboardData.transactionSummary || EMPTY_TRANSACTION_SUMMARY;
+    const unitTrend = transactionSummary.unitTrend || [];
+    const monthlyTrendSections = unitTrend.flatMap((point) =>
+      Object.keys(point.sections || {}),
+    );
+    // Normalize transactionSections (full names → acronyms) and merge duplicates
+    const sectionTotals = new Map();
+    (transactionSummary.transactionSections || []).forEach((row) => {
+      const key = normalizeSection(row.section);
+      if (!sectionTotals.has(key)) {
+        sectionTotals.set(key, { ...row, key, section: key });
+      } else {
+        const entry = sectionTotals.get(key);
+        entry.count = (entry.count || 0) + (row.count || 0);
+        if ((row.latest || 0) > (entry.latest || 0)) entry.latest = row.latest;
+      }
+    });
+    const normalizedTransactionSections = [...sectionTotals.values()];
+
     const sectionOptions = [
       ...new Set(
         [
           ...allMonitoringDetails.map((row) => row.section),
-          ...(
-            (dashboardData.transactionSummary || EMPTY_TRANSACTION_SUMMARY)
-              .transactionSections || []
-          ).map((row) => row.section),
+          ...normalizedTransactionSections.map((row) => row.section),
+          ...monthlyTrendSections,
         ].filter(Boolean),
       ),
     ].sort();
@@ -1183,8 +1460,7 @@ export default function DashboardPage() {
         ...item,
         average: item.employees ? item.total / item.employees : 0,
       }))
-      .sort((left, right) => right.average - left.average)
-      .slice(0, 12);
+      .sort((left, right) => right.average - left.average);
     const grandAverageRows = allMonitoringDetails.filter(
       (row) => row.averageDays > 0,
     );
@@ -1193,29 +1469,36 @@ export default function DashboardPage() {
         grandAverageRows.length
       : 0;
 
-    const transactionSummary =
-      dashboardData.transactionSummary || EMPTY_TRANSACTION_SUMMARY;
-    const transactionSections = (transactionSummary.transactionSections || [])
+    const transactionSections = normalizedTransactionSections
       .filter(
         (row) => filters.section === "all" || row.section === filters.section,
       )
       .sort((left, right) => right.count - left.count);
-    const trend = buildWeeklySummaryTrend(allMonitoringDetails, filters);
+
+    const trend = (transactionSummary.trend || []).reduce((acc, month) => {
+      const count = month.count;
+      if (count <= 0) return acc;
+      acc.push({
+        key: month.key,
+        label: month.label,
+        shortLabel: month.shortLabel,
+        count,
+        cumulative: toNumber(month.cumulative || count),
+        time: new Date(month.key + "-01").getTime(),
+      });
+      return acc;
+    }, []);
     const monthlySectionTrend = buildMonthlySectionTrend(
-      transactionSummary.trend || [],
-      transactionSections,
-      filters,
+      unitTrend,
+      normalizedTransactionSections,
+      { section: "all" },
     );
-    const trendScopeLabel = [
-      filters.division === "all" ? "All divisions" : filters.division,
-      filters.section === "all" ? null : filters.section,
-    ]
-      .filter(Boolean)
-      .join(" / ");
-    const latestTransactionSectionTime = transactionSections.reduce(
-      (latest, row) => Math.max(latest, toNumber(row.latest)),
-      0,
-    );
+    const latestTransactionSectionTime =
+      toNumber(transactionSummary.latestDataTime) ||
+      transactionSections.reduce(
+        (latest, row) => Math.max(latest, toNumber(row.latest)),
+        0,
+      );
     const latestTime = Math.max(
       latestUploadTime(dashboardData.monitoringRows),
       toNumber(transactionSummary.latestTime),
@@ -1239,7 +1522,6 @@ export default function DashboardPage() {
       filterOptions: { sections: sectionOptions },
       trend,
       monthlySectionTrend,
-      trendScopeLabel,
       transactionSections,
       latestTransactionSectionTime,
       latestTime,
@@ -1350,6 +1632,11 @@ export default function DashboardPage() {
               <FilterOutlined />
               <Text strong>Filters</Text>
             </Space>
+            <AvgDaysInline
+              value={analytics.grandAverageDays}
+              count={analytics.grandAverageCount}
+              loading={loading}
+            />
             <Select
               size="small"
               value={filters.division}
@@ -1368,10 +1655,7 @@ export default function DashboardPage() {
               onChange={(value) => setFilter("section", value)}
               options={[
                 { value: "all", label: "All Sections" },
-                ...(analytics.filterOptions?.sections || []).map((section) => ({
-                  value: section,
-                  label: section,
-                })),
+                ...buildGroupedSectionOptions(analytics.filterOptions?.sections || []),
               ]}
             />
             <Select
@@ -1479,7 +1763,7 @@ export default function DashboardPage() {
                     <span className="metric-icon division-metric-icon">
                       {tile.icon}
                     </span>
-                    <Text strong>{tile.label}</Text>
+                    <Text strong>{tile.code}</Text>
                   </div>
                   <ChangeTag current={tile.current} previous={tile.previous} />
                 </div>
@@ -1494,21 +1778,6 @@ export default function DashboardPage() {
               </Card>
             </motion.div>
           ))}
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.24 }}
-          >
-            <Card
-              hoverable
-              className="metric-card dashboard-kpi-card general-avg-tile"
-            >
-              <GeneralAvgDaysGauge
-                value={analytics.grandAverageDays}
-                count={analytics.grandAverageCount}
-              />
-            </Card>
-          </motion.div>
         </div>
 
         <div className="dashboard-analysis-grid">
@@ -1520,9 +1789,19 @@ export default function DashboardPage() {
               </Space>
             }
             extra={
-              <Text type="secondary">
-                Latest: {formatDate(analytics.latestTransactionSectionTime)}
-              </Text>
+              <Space size={4}>
+                <Text type="secondary" style={{ fontSize: 11 }}>
+                  {formatDate(analytics.latestTransactionSectionTime)}
+                </Text>
+                <Tooltip title="View full details">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ExpandAltOutlined />}
+                    onClick={() => setChartModal("sectionCount")}
+                  />
+                </Tooltip>
+              </Space>
             }
           >
             {loading && !analytics.transactionSections.length ? (
@@ -1538,6 +1817,16 @@ export default function DashboardPage() {
                 <FieldTimeOutlined /> Average Days by Section
               </Space>
             }
+            extra={
+              <Tooltip title="View full details">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ExpandAltOutlined />}
+                  onClick={() => setChartModal("avgDays")}
+                />
+              </Tooltip>
+            }
           >
             {loading && !analytics.averageDays.length ? (
               <Skeleton active paragraph={{ rows: 6 }} />
@@ -1549,32 +1838,68 @@ export default function DashboardPage() {
             className="dashboard-card compact-chart-card dashboard-trends-card"
             title={
               <Space>
-                <LineChartOutlined /> Weekly IIS Transactions Trend
+                <LineChartOutlined /> Monthly IIS Transactions Trend
               </Space>
             }
-            extra={<Text type="secondary">{analytics.trendScopeLabel}</Text>}
+            extra={
+              <Space size={4}>
+                {analytics.latestTime ? (
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    As of {formatDate(analytics.latestTime)}
+                  </Text>
+                ) : null}
+                <Tooltip title="View full details">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ExpandAltOutlined />}
+                    onClick={() => setChartModal("monthlyTrend")}
+                  />
+                </Tooltip>
+              </Space>
+            }
           >
             {loading && !analytics.trend.some((point) => point.count) ? (
               <Skeleton active paragraph={{ rows: 3 }} />
             ) : (
-              <TrendLineChart
-                data={analytics.trend}
-                scopeLabel={analytics.trendScopeLabel}
-              />
+              <TrendLineChart data={analytics.trend} />
             )}
           </Card>
           <Card
             className="dashboard-card compact-chart-card dashboard-section-trend-card"
             title={
               <Space>
-                <LineChartOutlined /> Monthly Trends by Section
+                <LineChartOutlined /> IIS Transaction Trends by Section
+              </Space>
+            }
+            extra={
+              <Space size={4}>
+                {analytics.latestTime ? (
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    As of {formatDate(analytics.latestTime)}
+                  </Text>
+                ) : null}
+                <Tooltip title="View full details">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ExpandAltOutlined />}
+                    onClick={() => setChartModal("sectionTrend")}
+                  />
+                </Tooltip>
               </Space>
             }
           >
-            <MonthlySectionTrendChart
-              data={analytics.monthlySectionTrend}
-              defaultSection={dashboardSettings.defaultTrendSection}
-            />
+            {loading && !analytics.monthlySectionTrend.series?.length ? (
+              <Skeleton active paragraph={{ rows: 4 }} />
+            ) : (
+              <MonthlySectionTrendChart
+                data={analytics.monthlySectionTrend}
+                defaultSection={dashboardSettings.defaultTrendSection}
+                allSections={analytics.filterOptions.sections}
+                sectionTotals={analytics.transactionSections}
+              />
+            )}
           </Card>
           <Card
             className="dashboard-card compact-chart-card dashboard-top-personnel-card"
@@ -1594,7 +1919,11 @@ export default function DashboardPage() {
               </Button>
             }
           >
-            <TopPendingPersonnel data={analytics.monitoringDetails} />
+            {loading && !analytics.monitoringDetails.length ? (
+              <Skeleton active paragraph={{ rows: 5 }} />
+            ) : (
+              <TopPendingPersonnel data={analytics.monitoringDetails} />
+            )}
           </Card>
         </div>
 
@@ -1608,7 +1937,11 @@ export default function DashboardPage() {
             }
             extra={<Text type="secondary">{riskLabel(filters.risk)}</Text>}
           >
-            <RiskDistributionChart data={analytics.monitoringDetails} />
+            {loading && !analytics.monitoringDetails.length ? (
+              <Skeleton active paragraph={{ rows: 3 }} />
+            ) : (
+              <RiskDistributionChart data={analytics.monitoringDetails} />
+            )}
           </Card>
           <Card
             className="dashboard-card dashboard-marquee-card compact-chart-card"
@@ -1618,7 +1951,9 @@ export default function DashboardPage() {
               </Space>
             }
           >
-            {analytics.transactionSections.length ? (
+            {loading && !analytics.transactionSections.length ? (
+              <Skeleton active paragraph={{ rows: 2 }} />
+            ) : analytics.transactionSections.length ? (
               <div
                 className="section-marquee"
                 aria-label="IIS transaction count per section"
@@ -1755,6 +2090,204 @@ export default function DashboardPage() {
               className="dashboard-detail-table"
             />
           </>
+        )}
+      </Modal>
+
+      {/* ── Chart Detail Modal ──────────────────────────────────── */}
+      <Modal
+        title={null}
+        open={Boolean(chartModal)}
+        onCancel={() => setChartModal(null)}
+        footer={<Button onClick={() => setChartModal(null)}>Close</Button>}
+        width={1100}
+        className="chart-detail-modal"
+        destroyOnClose
+      >
+        {chartModal === "sectionCount" && (
+          <div>
+            <div className="chart-modal-header">
+              <Space>
+                <BarChartOutlined />
+                <strong>Latest IIS Transactions per Section</strong>
+              </Space>
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                Latest upload: {formatDate(analytics.latestTransactionSectionTime)}
+              </Text>
+            </div>
+            <SectionCountChart data={analytics.transactionSections} />
+            <Table
+              size="small"
+              dataSource={analytics.transactionSections}
+              rowKey={(row) => row.key || row.section}
+              columns={[
+                {
+                  title: "Section / Unit",
+                  dataIndex: "section",
+                  key: "section",
+                  sorter: (a, b) => a.section.localeCompare(b.section),
+                },
+                {
+                  title: "Transactions",
+                  dataIndex: "count",
+                  key: "count",
+                  align: "right",
+                  defaultSortOrder: "descend",
+                  sorter: (a, b) => a.count - b.count,
+                  render: formatNumber,
+                },
+                {
+                  title: "Latest Activity",
+                  dataIndex: "latest",
+                  key: "latest",
+                  render: (v) => formatDate(v) || "—",
+                },
+              ]}
+              pagination={{ pageSize: 15, showSizeChanger: true }}
+              style={{ marginTop: 14 }}
+            />
+          </div>
+        )}
+
+        {chartModal === "avgDays" && (
+          <div>
+            <div className="chart-modal-header">
+              <Space>
+                <FieldTimeOutlined />
+                <strong>Average Days by Section</strong>
+              </Space>
+            </div>
+            <AvgDaysChart data={analytics.averageDays} />
+            <Table
+              size="small"
+              dataSource={analytics.averageDays}
+              rowKey="section"
+              columns={[
+                {
+                  title: "Section / Unit",
+                  dataIndex: "section",
+                  key: "section",
+                  sorter: (a, b) => a.section.localeCompare(b.section),
+                },
+                {
+                  title: "Avg Days",
+                  key: "average",
+                  align: "right",
+                  defaultSortOrder: "descend",
+                  sorter: (a, b) => a.average - b.average,
+                  render: (_, row) => `${row.average.toFixed(2)}d`,
+                },
+                {
+                  title: "Employees",
+                  dataIndex: "employees",
+                  key: "employees",
+                  align: "right",
+                  render: formatNumber,
+                },
+                {
+                  title: "Total Days Accumulated",
+                  dataIndex: "total",
+                  key: "total",
+                  align: "right",
+                  render: (v) => `${toNumber(v).toFixed(1)}d`,
+                },
+              ]}
+              pagination={{ pageSize: 15, showSizeChanger: true }}
+              style={{ marginTop: 14 }}
+            />
+          </div>
+        )}
+
+        {chartModal === "monthlyTrend" && (
+          <div>
+            <div className="chart-modal-header">
+              <Space>
+                <LineChartOutlined />
+                <strong>Monthly IIS Transactions Trend</strong>
+              </Space>
+              {analytics.latestTime ? (
+                <Text type="secondary" style={{ fontSize: 11 }}>
+                  As of {formatDate(analytics.latestTime)}
+                </Text>
+              ) : null}
+            </div>
+            <TrendLineChart data={analytics.trend} />
+            <Table
+              size="small"
+              dataSource={analytics.trend}
+              rowKey="key"
+              columns={[
+                { title: "Month", dataIndex: "label", key: "label" },
+                {
+                  title: "Transactions",
+                  dataIndex: "count",
+                  key: "count",
+                  align: "right",
+                  render: formatNumber,
+                },
+                {
+                  title: "Cumulative",
+                  dataIndex: "cumulative",
+                  key: "cumulative",
+                  align: "right",
+                  render: formatNumber,
+                },
+              ]}
+              pagination={false}
+              style={{ marginTop: 14 }}
+            />
+          </div>
+        )}
+
+        {chartModal === "sectionTrend" && (
+          <div>
+            <div className="chart-modal-header">
+              <Space>
+                <LineChartOutlined />
+                <strong>IIS Transaction Trends by Section</strong>
+              </Space>
+              {analytics.latestTime ? (
+                <Text type="secondary" style={{ fontSize: 11 }}>
+                  As of {formatDate(analytics.latestTime)}
+                </Text>
+              ) : null}
+            </div>
+            <MonthlySectionTrendChart
+              data={analytics.monthlySectionTrend}
+              defaultSection={dashboardSettings.defaultTrendSection}
+              allSections={analytics.filterOptions.sections}
+              sectionTotals={analytics.transactionSections}
+            />
+            <Table
+              size="small"
+              dataSource={analytics.monthlySectionTrend.points}
+              rowKey="key"
+              columns={[
+                {
+                  title: "Date",
+                  key: "date",
+                  fixed: "left",
+                  width: 110,
+                  render: (_, row) => row.label || row.shortLabel || row.key,
+                },
+                ...analytics.monthlySectionTrend.series.map((s) => ({
+                  title: s.section,
+                  key: s.section,
+                  align: "right",
+                  render: (_, row) => {
+                    const val = toNumber(row.values?.[s.section]);
+                    return val > 0 ? (
+                      formatNumber(val)
+                    ) : (
+                      <Text type="secondary">—</Text>
+                    );
+                  },
+                })),
+              ]}
+              pagination={{ pageSize: 15, showSizeChanger: true }}
+              scroll={{ x: "max-content" }}
+              style={{ marginTop: 14 }}
+            />
+          </div>
         )}
       </Modal>
     </>

@@ -19,7 +19,8 @@ export const authApi = {
   forgotPassword: (payload) => api.post('/auth/forgot-password', payload),
   resetPassword: (payload) => api.post('/auth/reset-password', payload),
   logout: () => api.post('/auth/logout'),
-  me: () => api.get('/auth/me')
+  me: () => api.get('/auth/me'),
+  updatePreferences: (prefs) => api.patch('/auth/me/preferences', prefs),
 };
 
 export const dashboardApi = {
@@ -42,7 +43,24 @@ export const adminApi = {
     responseType: 'blob'
   }),
   getAccessPolicy: () => api.get('/admin/access-policy'),
-  saveAccessPolicy: (policy) => api.put('/admin/access-policy', { policy })
+  saveAccessPolicy: (policy) => api.put('/admin/access-policy', { policy }),
+  getIisLinkStatus: () => api.get('/admin/iis-link/status'),
+  probeIisLink: (payload = {}) => api.post('/admin/iis-link/probe', payload),
+  // IIS transaction record backup (MongoDB)
+  getIisRecords:           (params) => api.get('/admin/iis-records', { params }),
+  getIisRecordStats:       ()       => api.get('/admin/iis-records/stats'),
+  getIisRecordSessions:    ()       => api.get('/admin/iis-records/sessions'),
+  fetchAllIisPreview:      (body)   => api.post('/admin/iis-records/fetch-all', body),
+  fetchIisLivePage:        (params) => api.get('/admin/iis-records/live-page', { params }),
+  startIisSync:            (body)   => api.post('/admin/iis-records/sync', body),
+  stopIisSync:             ()       => api.post('/admin/iis-records/sync/stop'),
+  getSyncStatus:           ()       => api.get('/admin/iis-records/sync/status'),
+  clearIisRecords:         ()       => api.delete('/admin/iis-records'),
+  deduplicateIisRecords:   ()       => api.post('/admin/iis-records/deduplicate'),
+  previewIisDuplicates:    ()       => api.get('/admin/iis-records/deduplicate'),
+  getIisSyncNotifications: (since)  => api.get('/admin/iis-records/notifications', { params: since ? { since } : {} }),
+  getAutoSyncConfig:       ()       => api.get('/admin/iis-records/auto-sync'),
+  setAutoSyncConfig:       (body)   => api.post('/admin/iis-records/auto-sync', body),
 };
 
 export const personnelApi = {
@@ -62,6 +80,8 @@ export const personnelApi = {
 
 export const transactionApi = {
   getAll:      (params) => api.get('/iis-transactions', { params }),
+  getSourceConfig: () => api.get('/iis-transactions/source-config'),
+  saveSourceConfig: (mode) => api.put('/iis-transactions/source-config', { mode }),
   importRows:  (rows, config = {}) => api.post('/iis-transactions/import', { rows }, config),
   clear:       ()       => api.delete('/iis-transactions')
 };

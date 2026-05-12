@@ -5,6 +5,8 @@ import IISPersonnel from '../models/IISPersonnel.js';
 import IISTransaction from '../models/IISTransaction.js';
 import SystemConfig from '../models/SystemConfig.js';
 import { sendAccountApprovedEmail } from '../services/emailService.js';
+import { getIisLinkStatus } from '../services/iisLinkService.js';
+import { probeIisTransactionListingBrowser } from '../services/iisPlaywrightService.js';
 
 const BACKUP_COLLECTIONS = {
   users: {
@@ -286,6 +288,27 @@ export const getAppStatus = async (_req, res) => {
     pid: process.pid,
     timestamp: new Date().toISOString()
   });
+};
+
+// GET /api/admin/iis-link/status
+export const getIisLinkConfigStatus = async (_req, res) => {
+  return res.json(getIisLinkStatus());
+};
+
+// POST /api/admin/iis-link/probe
+export const probeIisLinkTransactions = async (req, res, next) => {
+  try {
+    const limit = Math.min(100, Math.max(1, Number(req.body?.limit || 25)));
+    const result = await probeIisTransactionListingBrowser({
+      limit,
+      challengeId: req.body?.challengeId || '',
+      otp: req.body?.otp || '',
+      sessionId: req.body?.sessionId || ''
+    });
+    return res.status(result.ok ? 200 : 502).json(result);
+  } catch (error) {
+    return next(error);
+  }
 };
 
 // GET /api/admin/backup?format=json|csv

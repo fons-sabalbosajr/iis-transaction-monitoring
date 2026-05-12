@@ -72,8 +72,8 @@ export default function TransactionUploadModal({ open, onClose }) {
       .finally(() => setLoadingPersonnel(false));
   }, [messageApi, open]);
 
-  const buildPreview = useCallback((buffer, fileName, sheets, shouldMatch) => {
-    const parsed = parseTransactionWorkbook(buffer, fileName, sheets);
+  const buildPreview = useCallback(async (buffer, fileName, sheets, shouldMatch) => {
+    const parsed = await parseTransactionWorkbook(buffer, fileName, sheets);
     const rows = shouldMatch ? parsed.map((transaction) => attachEmployeeMatches(transaction, personnel)) : parsed;
     setPreviewRows(rows);
     setSummary({
@@ -86,12 +86,12 @@ export default function TransactionUploadModal({ open, onClose }) {
   const handleFile = async (file) => {
     try {
       const buffer = await file.arrayBuffer();
-      const sheets = getWorkbookSheetNames(buffer);
+      const sheets = await getWorkbookSheetNames(buffer);
       setSelectedFile(file);
       setFileBuffer(buffer);
       setSheetNames(sheets);
       setSelectedSheets(sheets);
-      buildPreview(buffer, file.name, sheets, options.matchPersonnel);
+      await buildPreview(buffer, file.name, sheets, options.matchPersonnel);
       setActiveTab('preview');
     } catch (error) {
       messageApi.error(error?.message || 'Failed to read the selected workbook.');
@@ -155,7 +155,7 @@ export default function TransactionUploadModal({ open, onClose }) {
     setMonitoringStats(null);
     try {
       const buffer = await file.arrayBuffer();
-      const rows = parseMonitoringSummaryWorkbook(buffer, file.name);
+      const rows = await parseMonitoringSummaryWorkbook(buffer, file.name);
       setMonitoringRows(rows);
       const { data } = await monitoringApi.importRows(rows);
       setMonitoringStats({ imported: data.imported || rows.length, sourceFile: file.name });

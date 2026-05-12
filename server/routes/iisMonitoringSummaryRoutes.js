@@ -1,6 +1,7 @@
 import express, { Router } from 'express';
 import { getMonitoringSummaries, importMonitoringSummaries } from '../controllers/iisMonitoringSummaryController.js';
 import { protect } from '../middleware/authMiddleware.js';
+import { requireExcelMonitoringSource } from '../services/monitoringSourceService.js';
 
 const router = Router();
 
@@ -26,6 +27,6 @@ const requireMonitoringEdit = (req, res, next) => {
 router.use(protect);
 
 router.get('/', getMonitoringSummaries);
-router.post('/import', requireMonitoringEdit, express.json({ limit: '25mb' }), importMonitoringSummaries);
+router.post('/import', requireMonitoringEdit, requireExcelMonitoringSource, express.json({ limit: '25mb' }), importMonitoringSummaries);
 
 export default router;

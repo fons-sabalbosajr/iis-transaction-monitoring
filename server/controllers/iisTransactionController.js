@@ -1,6 +1,14 @@
 import IISTransaction from '../models/IISTransaction.js';
+import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
 
 const MAX_IMPORT_ROWS = 15000;
+const TRANSACTION_LIST_FIELDS = [
+  'transactionKey', 'transactionNo', 'companyEmbId', 'companyName', 'subject',
+  'type', 'status', 'senderName', 'receiverName', 'senderEmployee', 'receiverEmployee',
+  'dateStarted', 'workingDays', 'dateLastActed', 'daysFromLastActed',
+  'actionTaken', 'remarks', 'sheetName', 'sourceFile', 'uploadedAt', 'importedBy',
+  'createdAt', 'updatedAt'
+].join(' ');
 
 const parseRegex = (value) => new RegExp(String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 const getRowKey = (row) => String(row?.transactionKey || row?.id || '').trim();
@@ -47,9 +55,35 @@ export const getTransactions = async (req, res, next) => {
     if (req.query.receiver) filter.receiverName = parseRegex(req.query.receiver);
     if (req.query.sender) filter.senderName = parseRegex(req.query.sender);
 
-    const limit = Math.min(50000, Math.max(1, parseInt(req.query.limit, 10) || 50000));
-    const rows = await IISTransaction.find(filter).sort({ updatedAt: -1 }).limit(limit).lean();
+    const limit = Math.min(10000, Math.max(1, parseInt(req.query.limit, 10) || 500));
+    const rows = await IISTransaction.find(filter)
+      .select(TRANSACTION_LIST_FIELDS)
+      .sort({ uploadedAt: -1, updatedAt: -1 })
+      .limit(limit)
+      .lean()
+      .maxTimeMS(20000);
     return res.json({ data: rows.map(({ transactionKey, ...row }) => ({ ...row, id: transactionKey, transactionKey })) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getMonitoringSource = async (_req, res, next) => {
+  try {
+    return res.json(await getMonitoringSourceConfig());
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const updateMonitoringSource = async (req, res, next) => {
+  try {
+    const mode = req.body?.mode;
+    if (!['excel', 'iis'].includes(mode)) {
+      return res.status(400).json({ message: 'mode must be either "excel" or "iis".' });
+    }
+    const config = await saveMonitoringSourceConfig({ mode, updatedBy: req.user?.email || req.user?.name || 'system' });
+    return res.json(config);
   } catch (error) {
     return next(error);
   }

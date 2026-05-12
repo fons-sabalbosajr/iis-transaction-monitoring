@@ -115,7 +115,7 @@ a {
 }
 
 .auth-bg::before {
-  background-color: rgba(8, 14, 32, 0.44);
+  background-color: rgba(8, 14, 32, 0.78);
   background-image:
     linear-gradient(rgba(255, 255, 255, 0.038) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255, 255, 255, 0.038) 1px, transparent 1px);
@@ -437,6 +437,50 @@ body.theme-dark .auth-card p {
   padding-inline: 0;
 }
 
+.sider-source-card {
+  align-items: center;
+  background: rgba(22, 119, 255, 0.12);
+  border: 1px solid rgba(22, 119, 255, 0.28);
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.92);
+  display: flex;
+  gap: 8px;
+  margin: 0 12px 10px;
+  min-height: 42px;
+  padding: 8px 10px;
+}
+
+.sider-source-card-icon {
+  color: #69b1ff;
+  flex-shrink: 0;
+  font-size: 18px;
+}
+
+.sider-source-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sider-source-card-copy span {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.sider-source-card-copy small {
+  color: rgba(255, 255, 255, 0.64);
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.ant-layout-sider-collapsed .sider-source-card {
+  justify-content: center;
+  margin-inline: 14px;
+  padding-inline: 0;
+}
+
 .dashboard-header {
   align-items: center;
   background: var(--header-bg, rgba(255, 255, 255, 0.96));
@@ -725,6 +769,38 @@ body.theme-dark .dashboard-header {
   border-bottom-color: rgba(var(--primary-rgb, 22, 119, 255), 0.3);
 }
 
+.dashboard-footer {
+  background: var(--header-bg, rgba(255, 255, 255, 0.96));
+  border-top: 1px solid rgba(var(--primary-rgb, 22, 119, 255), 0.14);
+  padding: 14px clamp(16px, 3vw, 28px);
+}
+
+.dashboard-footer-inner {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  justify-content: space-between;
+}
+
+.dashboard-footer-brand {
+  color: var(--ant-color-text-secondary, #8c8c8c);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.dashboard-footer-copy {
+  color: var(--ant-color-text-tertiary, #bfbfbf);
+  font-size: 11px;
+}
+
+[data-theme="dark"] .dashboard-footer,
+body.theme-dark .dashboard-footer {
+  background: var(--header-bg, rgba(36, 37, 38, 0.96));
+  border-top-color: rgba(var(--primary-rgb, 22, 119, 255), 0.22);
+}
+
 [data-theme="dark"] .header-toggle-btn,
 body.theme-dark .header-toggle-btn {
   color: #b0b3b8;
@@ -894,6 +970,29 @@ body.theme-dark .loading-corp {
   gap: 10px;
   margin-left: auto;
   flex-shrink: 0;
+}
+
+.header-datetime {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.2;
+  margin-right: 4px;
+}
+
+.header-datetime-date {
+  font-size: 11px;
+  opacity: 0.7;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}
+
+.header-datetime-time {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  letter-spacing: 0.04em;
 }
 
 .dashboard-content {
@@ -1131,15 +1230,31 @@ body.theme-dark .capacity-summary strong {
   display: grid;
   flex: 1 1 420px;
   gap: 8px;
-  grid-template-columns: auto repeat(3, minmax(118px, 1fr));
+  grid-template-columns: auto auto repeat(3, minmax(118px, 1fr));
   margin-left: auto;
-  max-width: 720px;
+  max-width: 860px;
   min-width: 0;
   padding: 8px;
 }
 
 .dashboard-filter-card .ant-select {
   min-width: 0;
+}
+
+.avg-days-inline {
+  align-items: center;
+  border-left: 1px solid rgba(15, 23, 42, 0.1);
+  display: flex;
+  gap: 5px;
+  padding-left: 8px;
+  white-space: nowrap;
+}
+
+.avg-days-inline-label {
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
 }
 
 .dashboard-title-card h1 {
@@ -1260,7 +1375,9 @@ body.theme-dark .capacity-summary strong {
 }
 
 .division-tile-heading .ant-typography {
-  font-size: 11px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
   line-height: 1.25;
   min-width: 0;
 }
@@ -1290,7 +1407,7 @@ body.theme-dark .capacity-summary strong {
 
 .dashboard-analysis-grid {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   grid-template-areas:
     "latest average"
     "trends section-trend"
@@ -1337,16 +1454,16 @@ body.theme-dark .capacity-summary strong {
 }
 
 .compact-chart-card .ant-card-body {
-  padding: 9px 10px;
+  padding: 7px 9px;
   min-width: 0;
 }
 
 .dashboard-latest-section-card .ant-card-body,
 .dashboard-average-card .ant-card-body {
-  max-height: 150px;
-  overflow: hidden;
-  padding-bottom: 5px;
-  padding-top: 5px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding-bottom: 4px;
+  padding-top: 4px;
 }
 
 .dashboard-risk-card .ant-card-body {
@@ -1396,14 +1513,27 @@ body.theme-dark .capacity-summary strong {
 
 .dashboard-chart-card .ant-card-head-title,
 .trend-card .ant-card-head-title,
-.dashboard-marquee-card .ant-card-head-title {
+.dashboard-marquee-card .ant-card-head-title,
+.compact-chart-card .ant-card-head-title {
   font-size: 12px;
   font-weight: 700;
 }
 
+/* Equal card heights within analysis grid rows */
+.dashboard-analysis-grid .dashboard-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.dashboard-analysis-grid .dashboard-card .ant-card-body {
+  flex: 1;
+  min-height: 0;
+}
+
 .compact-chart-card .ant-card-head {
-  min-height: 34px;
-  padding: 0 10px;
+  min-height: 30px;
+  padding: 0 9px;
 }
 
 .stacked-section-chart {
@@ -1414,14 +1544,14 @@ body.theme-dark .capacity-summary strong {
 .section-count-chart,
 .avg-days-chart {
   display: grid;
-  gap: 3px;
+  gap: 2px;
 }
 
 .stacked-section-row,
 .section-count-row,
 .avg-days-row {
   display: grid;
-  gap: 8px;
+  gap: 6px;
 }
 
 .stacked-section-meta,
@@ -1462,7 +1592,7 @@ body.theme-dark .capacity-summary strong {
 
 .section-count-track,
 .avg-days-track {
-  height: 7px;
+  height: 6px;
 }
 
 .section-count-row {
@@ -1859,6 +1989,33 @@ body.theme-dark .personnel-avg-days-track {
   width: 16px;
 }
 
+.section-auto-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 5px;
+  padding: 0 2px;
+}
+
+.section-auto-dot {
+  background: #d1d5db;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  height: 5px;
+  padding: 0;
+  transition: background 0.3s, width 0.3s;
+  width: 14px;
+}
+
+.section-auto-dot.active {
+  width: 28px;
+}
+
+.section-auto-dot:hover {
+  opacity: 0.75;
+}
+
 .trend-grid-line {
   stroke: #e2e8f0;
   stroke-width: 1;
@@ -1881,6 +2038,11 @@ body.theme-dark .personnel-avg-days-track {
   fill: #ffffff;
   stroke: #1677ff;
   stroke-width: 3;
+}
+
+.trend-dot-pulse {
+  fill: #1677ff;
+  pointer-events: none;
 }
 
 .trend-label {
@@ -1996,6 +2158,7 @@ body.theme-dark .trend-in-risk-heading {
   border-radius: 10px;
   overflow: hidden;
   padding: 0;
+  background: #ffffff;
 }
 
 .dashboard-detail-modal .ant-modal-close {
@@ -2004,6 +2167,28 @@ body.theme-dark .trend-in-risk-heading {
 
 .dashboard-detail-modal .ant-modal-body {
   padding: 0 0 14px;
+  overflow-y: auto;
+  max-height: 88vh;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
+}
+
+.dashboard-detail-modal .ant-modal-body::-webkit-scrollbar {
+  width: 5px;
+}
+
+.dashboard-detail-modal .ant-modal-body::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 4px;
+}
+
+.dashboard-detail-modal .ant-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+}
+
+.dashboard-detail-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
 }
 
 .dashboard-detail-modal .ant-modal-footer {
@@ -2366,7 +2551,7 @@ body.theme-dark .section-marquee-item strong {
   }
 
   .division-tile-heading .ant-typography {
-    font-size: 10px;
+    font-size: 12px;
   }
 }
 
@@ -2839,6 +3024,24 @@ body.theme-dark .upload-dragger-zone .ant-upload.ant-upload-drag {
   margin-bottom: 12px;
 }
 
+.monitoring-page-tabs > .ant-tabs-nav,
+.iis-accounts-tabs > .ant-tabs-nav {
+  margin-bottom: 12px;
+}
+
+.resigned-employees-toolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.resigned-employees-card .ant-card-body {
+  padding: 10px;
+}
+
 .iis-monitoring-page .page-header {
   margin-bottom: 12px;
 }
@@ -2864,6 +3067,14 @@ body.theme-dark .upload-dragger-zone .ant-upload.ant-upload-drag {
   font-weight: 600;
   line-height: 1.25;
   padding: 6px 8px;
+  white-space: normal;
+}
+
+.iis-link-loader-table .ant-table-thead > tr > th {
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.15;
+  padding: 5px 6px;
   white-space: normal;
 }
 
@@ -3293,4 +3504,219 @@ body.theme-dark .transaction-remarks-text {
   }
 }
 
+/* ── Chart Detail Modal ───────────────────────────────────────── */
+.chart-detail-modal .ant-modal-body {
+  max-height: 82vh;
+  overflow-y: auto;
+  padding: 20px 20px 8px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
+}
+
+.chart-detail-modal .ant-modal-body::-webkit-scrollbar {
+  width: 5px;
+}
+
+.chart-detail-modal .ant-modal-body::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 4px;
+}
+
+.chart-detail-modal .ant-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+}
+
+.chart-detail-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.chart-modal-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.chart-modal-header strong {
+  font-size: 15px;
+}
+
+.chart-detail-modal .section-count-chart,
+.chart-detail-modal .avg-days-chart {
+  max-height: 320px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
+}
+
+.chart-detail-modal .section-count-chart::-webkit-scrollbar,
+.chart-detail-modal .avg-days-chart::-webkit-scrollbar {
+  width: 5px;
+}
+
+.chart-detail-modal .section-count-chart::-webkit-scrollbar-track,
+.chart-detail-modal .avg-days-chart::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 4px;
+}
+
+.chart-detail-modal .section-count-chart::-webkit-scrollbar-thumb,
+.chart-detail-modal .avg-days-chart::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+}
+
+.chart-detail-modal .section-count-chart::-webkit-scrollbar-thumb:hover,
+.chart-detail-modal .avg-days-chart::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.chart-detail-modal .trend-chart-wrap svg,
+.chart-detail-modal .monthly-section-chart,
+.chart-detail-modal .trend-chart {
+  height: 160px;
+}
+
+/* Light mode: white background */
+.chart-detail-modal .ant-modal-content {
+  background: #ffffff;
+}
+
+/* Dark mode: chart detail modal */
+[data-theme="dark"] .chart-detail-modal .ant-modal-content,
+body.theme-dark .chart-detail-modal .ant-modal-content {
+  background: #242526;
+}
+
+[data-theme="dark"] .chart-detail-modal .ant-modal-body,
+body.theme-dark .chart-detail-modal .ant-modal-body {
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+[data-theme="dark"] .chart-detail-modal .ant-modal-body::-webkit-scrollbar-thumb,
+body.theme-dark .chart-detail-modal .ant-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+[data-theme="dark"] .chart-detail-modal .ant-modal-body::-webkit-scrollbar-thumb:hover,
+body.theme-dark .chart-detail-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+[data-theme="dark"] .chart-detail-modal .section-count-chart,
+body.theme-dark .chart-detail-modal .section-count-chart,
+[data-theme="dark"] .chart-detail-modal .avg-days-chart,
+body.theme-dark .chart-detail-modal .avg-days-chart {
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+[data-theme="dark"] .chart-detail-modal .section-count-chart::-webkit-scrollbar-thumb,
+body.theme-dark .chart-detail-modal .section-count-chart::-webkit-scrollbar-thumb,
+[data-theme="dark"] .chart-detail-modal .avg-days-chart::-webkit-scrollbar-thumb,
+body.theme-dark .chart-detail-modal .avg-days-chart::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+[data-theme="dark"] .chart-detail-modal .section-count-chart::-webkit-scrollbar-thumb:hover,
+body.theme-dark .chart-detail-modal .section-count-chart::-webkit-scrollbar-thumb:hover,
+[data-theme="dark"] .chart-detail-modal .avg-days-chart::-webkit-scrollbar-thumb:hover,
+body.theme-dark .chart-detail-modal .avg-days-chart::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+/* Dark mode: dashboard detail modal (division/employee details) */
+[data-theme="dark"] .dashboard-detail-modal .ant-modal-content,
+body.theme-dark .dashboard-detail-modal .ant-modal-content {
+  background: #242526;
+}
+
+[data-theme="dark"] .dashboard-detail-modal .ant-modal-body,
+body.theme-dark .dashboard-detail-modal .ant-modal-body {
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+[data-theme="dark"] .dashboard-detail-modal .ant-modal-body::-webkit-scrollbar-thumb,
+body.theme-dark .dashboard-detail-modal .ant-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+[data-theme="dark"] .dashboard-detail-modal .ant-modal-body::-webkit-scrollbar-thumb:hover,
+body.theme-dark .dashboard-detail-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+/* ── Dashboard section card scrollbars ───────────────────────── */
+.dashboard-latest-section-card .ant-card-body,
+.dashboard-average-card .ant-card-body {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
+}
+
+.dashboard-latest-section-card .ant-card-body::-webkit-scrollbar,
+.dashboard-average-card .ant-card-body::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.dashboard-latest-section-card .ant-card-body::-webkit-scrollbar-track,
+.dashboard-average-card .ant-card-body::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 4px;
+}
+
+.dashboard-latest-section-card .ant-card-body::-webkit-scrollbar-thumb,
+.dashboard-average-card .ant-card-body::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+}
+
+.dashboard-latest-section-card .ant-card-body::-webkit-scrollbar-thumb:hover,
+.dashboard-average-card .ant-card-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+[data-theme="dark"] .dashboard-latest-section-card .ant-card-body,
+body.theme-dark .dashboard-latest-section-card .ant-card-body,
+[data-theme="dark"] .dashboard-average-card .ant-card-body,
+body.theme-dark .dashboard-average-card .ant-card-body {
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+[data-theme="dark"] .dashboard-latest-section-card .ant-card-body::-webkit-scrollbar-thumb,
+body.theme-dark .dashboard-latest-section-card .ant-card-body::-webkit-scrollbar-thumb,
+[data-theme="dark"] .dashboard-average-card .ant-card-body::-webkit-scrollbar-thumb,
+body.theme-dark .dashboard-average-card .ant-card-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+[data-theme="dark"] .dashboard-latest-section-card .ant-card-body::-webkit-scrollbar-thumb:hover,
+body.theme-dark .dashboard-latest-section-card .ant-card-body::-webkit-scrollbar-thumb:hover,
+[data-theme="dark"] .dashboard-average-card .ant-card-body::-webkit-scrollbar-thumb:hover,
+body.theme-dark .dashboard-average-card .ant-card-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+/* ── Dark mode font visibility fixes ─────────────────────────── */
+/* Header page title (strong inside .header-title) */
+[data-theme="dark"] .header-title strong,
+body.theme-dark .header-title strong {
+  color: #e4e6eb;
+}
+
+/* Analytics-status action buttons */
+[data-theme="dark"] .analytics-status .ant-btn,
+body.theme-dark .analytics-status .ant-btn {
+  color: #e4e6eb;
+}
+
+/* General catch-all: any element that hardcodes the app's dark navy colour
+   inside a dark-themed page should inherit the light text colour instead */
+[data-theme="dark"],
+body.theme-dark {
+  --app-text-primary: #e4e6eb;
+  --app-text-secondary: #b0b3b8;
+}
 

@@ -19,6 +19,7 @@ const publicUser = (user) => ({
   email: user.email,
   role: user.role,
   accessPolicy: user.accessPolicy || {},
+  preferences: user.preferences || {},
   emailVerified: user.emailVerified,
   approvalStatus: user.approvalStatus || 'approved',
   lastLoginAt: user.lastLoginAt,
@@ -236,6 +237,30 @@ export const logout = (req, res) => {
 
 export const me = (req, res) => {
   res.json({ user: publicUser(req.user) });
+};
+
+export const updatePreferences = async (req, res, next) => {
+  try {
+    const allowed = ['dashboardSettings', 'defaultTrendSection'];
+    const updates = Object.fromEntries(
+      Object.entries(req.body).filter(([key]) => allowed.includes(key))
+    );
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ message: 'No valid preference fields provided.' });
+    }
+    // Merge into existing preferences
+    const setOps = Object.fromEntries(
+      Object.entries(updates).map(([key, value]) => [`preferences.${key}`, value])
+    );
+    const user = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: setOps },
+      { new: true }
+    );
+    return res.json({ user: publicUser(user) });
+  } catch (error) {
+    return next(error);
+  }
 };
 
 export const forgotPassword = async (req, res, next) => {

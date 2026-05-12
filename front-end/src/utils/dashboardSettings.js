@@ -3,7 +3,7 @@ export const DASHBOARD_SETTINGS_CHANGED_EVENT = 'embr3:dashboard-settings-change
 export const KNOWN_SECTIONS_KEY = 'iis.dashboard.knownSections';
 
 const DEFAULTS = {
-  defaultTrendSection: 'Planning and System Information Management Unit',
+  defaultTrendSection: '',
 };
 
 const normalize = (obj = {}) => ({ ...DEFAULTS, ...obj });
@@ -30,7 +30,10 @@ export const saveKnownSections = (sections = []) => {
   try {
     if (sections.length > 0)
       localStorage.setItem(KNOWN_SECTIONS_KEY, JSON.stringify(sections));
-  } catch {}
+  // eslint-disable-next-line no-unused-vars
+  } catch (_) {
+    // ignore localStorage errors
+  }
 };
 
 export const loadKnownSections = () => {

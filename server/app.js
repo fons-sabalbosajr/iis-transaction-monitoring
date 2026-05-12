@@ -13,6 +13,7 @@ import dashboardRoutes from './routes/dashboardRoutes.js';
 import iisPersonnelRoutes from './routes/iisPersonnelRoutes.js';
 import iisMonitoringSummaryRoutes from './routes/iisMonitoringSummaryRoutes.js';
 import iisTransactionRoutes from './routes/iisTransactionRoutes.js';
+import iisTransactionRecordRoutes from './routes/iisTransactionRecordRoutes.js';
 
 const app = express();
 
@@ -48,6 +49,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/iis-personnel', iisPersonnelRoutes);
 app.use('/api/iis-monitoring', iisMonitoringSummaryRoutes);
 app.use('/api/iis-transactions', iisTransactionRoutes);
+app.use('/api/admin/iis-records', iisTransactionRecordRoutes);
 app.use(notFound);
 app.use(errorHandler);
 

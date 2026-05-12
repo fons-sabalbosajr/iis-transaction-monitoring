@@ -4,17 +4,21 @@ import {
   BellOutlined,
   CalculatorOutlined,
   CheckOutlined,
+  DatabaseOutlined,
+  DeleteOutlined,
   MoonOutlined,
   ReloadOutlined,
   SaveOutlined,
+  SearchOutlined,
   SunOutlined
 } from '@ant-design/icons';
-import { Alert, Badge, Button, Card, Col, Collapse, Empty, Flex, List, Row, Select, Slider, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Badge, Button, Card, Col, Collapse, Empty, Flex, List, Popconfirm, Row, Select, Slider, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { motion } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import Swal from 'sweetalert2';
 import { useAuth } from '../context/useAuth.js';
 import { useTheme } from '../context/ThemeContext.jsx';
+import { authApi, adminApi } from '../services/api.js';
 import { listAppNotifications, markAllNotificationsRead } from '../utils/appNotifications.js';
 import { canEdit } from '../utils/accessPolicy.js';
 import {
@@ -53,6 +57,20 @@ export default function SettingsPage() {
   const [savedDashboard, setSavedDashboard] = useState(() => loadDashboardSettings());
   const [dashboardSaved, setDashboardSaved] = useState(false);
   const [knownSections] = useState(() => loadKnownSections());
+  const [dupPreview, setDupPreview] = useState(null);
+  const [dupLoading, setDupLoading] = useState(false);
+  const [deduping, setDeduping] = useState(false);
+
+  // Seed draft from server preferences on first load
+  useEffect(() => {
+    if (user?.preferences?.dashboardSettings) {
+      const merged = { ...loadDashboardSettings(), ...user.preferences.dashboardSettings };
+      setDraftDashboard(merged);
+      setSavedDashboard(merged);
+      saveDashboardSettings(merged);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.preferences?.dashboardSettings?.defaultTrendSection]);
 
   useEffect(() => {
     setDraftMode(mode);
@@ -94,11 +112,17 @@ export default function SettingsPage() {
 
   const handleResetFormula = () => setDraftAvgDaysFormula(DEFAULT_AVG_DAYS_FORMULA);
 
-  const handleSaveDashboard = () => {
+  const handleSaveDashboard = async () => {
     const next = saveDashboardSettings(draftDashboard);
     setSavedDashboard(next);
     setDashboardSaved(true);
     setTimeout(() => setDashboardSaved(false), 2500);
+    // Persist to server so the setting survives logout/login on any device
+    try {
+      await authApi.updatePreferences({ dashboardSettings: next });
+    } catch {
+      // Non-fatal: local setting already applied
+    }
     Swal.fire({ title: 'Dashboard settings saved', text: 'Dashboard preferences have been applied.', icon: 'success', timer: 1800, showConfirmButton: false });
   };
 
@@ -106,6 +130,31 @@ export default function SettingsPage() {
     const next = resetDashboardSettings();
     setDraftDashboard(next);
     setSavedDashboard(next);
+  };
+
+  const handlePreviewDuplicates = async () => {
+    setDupLoading(true);
+    try {
+      const res = await adminApi.previewIisDuplicates();
+      setDupPreview(res.data);
+    } catch {
+      Swal.fire({ title: 'Error', text: 'Could not fetch duplicate preview.', icon: 'error', timer: 2000, showConfirmButton: false });
+    } finally {
+      setDupLoading(false);
+    }
+  };
+
+  const handleDedup = async () => {
+    setDeduping(true);
+    try {
+      const res = await adminApi.deduplicateIisRecords();
+      setDupPreview(null);
+      Swal.fire({ title: 'Done', text: `Removed ${res.data.removed} duplicate record(s).`, icon: 'success', timer: 2500, showConfirmButton: false });
+    } catch {
+      Swal.fire({ title: 'Error', text: 'Deduplication failed.', icon: 'error', timer: 2000, showConfirmButton: false });
+    } finally {
+      setDeduping(false);
+    }
   };
 
   const formulaSelect = (field, label) => (
@@ -360,6 +409,78 @@ export default function SettingsPage() {
                 <Button type="primary" size="small" disabled={!hasFormulaChanges || !canEditSettings} onClick={handleSaveFormula} icon={<SaveOutlined />}>Save Formula</Button>
                 <Button size="small" onClick={handleResetFormula} disabled={!hasFormulaChanges || !canEditSettings} icon={<ReloadOutlined />}>Reset</Button>
               </Space>
+            </Flex>
+          </Card>
+        </motion.div>
+      )
+    },
+    {
+      key: 'data-management',
+      label: <><DatabaseOutlined /> Data Management</>,
+      children: (
+        <motion.div {...fadeIn}>
+          <Card size="small">
+            <Flex vertical gap={12}>
+              <Alert
+                type="warning"
+                showIcon
+                message="IIS Record Deduplication"
+                description="Finds and removes duplicate backup records in the iis-data collection. Keeps the most recently synced copy of each record. Preview before removing."
+              />
+              <Space wrap>
+                <Button
+                  loading={dupLoading}
+                  icon={<SearchOutlined />}
+                  onClick={handlePreviewDuplicates}
+                  disabled={!canEditSettings}
+                >
+                  Preview Duplicates
+                </Button>
+                {dupPreview && (
+                  <Popconfirm
+                    title={`Remove ${dupPreview.totalDuplicates} duplicate record(s)?`}
+                    description="This action cannot be undone."
+                    onConfirm={handleDedup}
+                    okText="Remove"
+                    okType="danger"
+                    disabled={!dupPreview.totalDuplicates}
+                  >
+                    <Button
+                      danger
+                      icon={<DeleteOutlined />}
+                      loading={deduping}
+                      disabled={!dupPreview.totalDuplicates || !canEditSettings}
+                    >
+                      Remove {dupPreview.totalDuplicates} Duplicate{dupPreview.totalDuplicates !== 1 ? 's' : ''}
+                    </Button>
+                  </Popconfirm>
+                )}
+              </Space>
+              {dupPreview && (
+                <Card size="small">
+                  {dupPreview.groups === 0 ? (
+                    <Alert type="success" showIcon message="No duplicates found." />
+                  ) : (
+                    <Flex vertical gap={8}>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {dupPreview.groups} duplicate group{dupPreview.groups !== 1 ? 's' : ''} — <Text strong>{dupPreview.totalDuplicates}</Text> record{dupPreview.totalDuplicates !== 1 ? 's' : ''} to remove (showing up to 10 groups)
+                      </Text>
+                      <Table
+                        size="small"
+                        dataSource={dupPreview.samples}
+                        rowKey={(_, i) => i}
+                        pagination={false}
+                        columns={[
+                          { title: 'Receiver', dataIndex: 'receiver', key: 'receiver', width: 160 },
+                          { title: 'Company / Transaction', key: 'details', ellipsis: true, render: (_, r) => `${r.companyDetails || '—'} · ${r.transactionDetails || '—'}` },
+                          { title: 'Start Date', dataIndex: 'startDate', key: 'startDate', width: 120 },
+                          { title: 'Dupes', dataIndex: 'duplicateCount', key: 'dup', width: 70, align: 'center' },
+                        ]}
+                      />
+                    </Flex>
+                  )}
+                </Card>
+              )}
             </Flex>
           </Card>
         </motion.div>

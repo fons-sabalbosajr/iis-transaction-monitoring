@@ -34,6 +34,7 @@ import {
   Skeleton,
   Space,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -43,10 +44,11 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../context/useAuth.js";
-import { personnelApi } from "../services/api.js";
+import ResignedEmployeesTable from "../components/ResignedEmployeesTable.jsx";
+import { personnelApi, monitoringApi } from "../services/api.js";
 import { canEdit, hasAccess } from "../utils/accessPolicy.js";
 import { secureSessionStorage } from "../utils/secureStorage.js";
-import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 
 const { Title, Text } = Typography;
 const PERSONNEL_CACHE_KEY = "iis.personnel.rows";
@@ -703,13 +705,44 @@ function ServersTab() {
   const parseFile = useCallback(
     (file) => {
       const reader = new FileReader();
-      reader.onload = (e) => {
+      reader.onload = async (e) => {
         try {
-          const wb = XLSX.read(new Uint8Array(e.target.result), {
-            type: "array",
+          const workbook = new ExcelJS.Workbook();
+          await workbook.xlsx.load(e.target.result);
+          const ws = workbook.worksheets[0];
+          const headers = [];
+          const json = [];
+          let isFirstRow = true;
+          ws.eachRow({ includeEmpty: false }, (row) => {
+            if (isFirstRow) {
+              row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+                while (headers.length < colNumber - 1) headers.push('');
+                let v = cell.value;
+                if (v !== null && v !== undefined && typeof v === 'object') {
+                  if ('result' in v) v = v.result;
+                  else if ('richText' in v) v = v.richText.map((rt) => rt.text).join('');
+                  else if ('text' in v) v = v.text;
+                  else v = '';
+                }
+                headers.push(v !== null && v !== undefined ? String(v) : '');
+              });
+              isFirstRow = false;
+              return;
+            }
+            const obj = {};
+            headers.forEach((header, i) => {
+              const cell = row.getCell(i + 1);
+              let v = cell.value;
+              if (v !== null && v !== undefined && typeof v === 'object') {
+                if ('result' in v) v = v.result;
+                else if ('richText' in v) v = v.richText.map((rt) => rt.text).join('');
+                else if ('text' in v) v = v.text;
+                else if ('error' in v) v = null;
+              }
+              obj[header] = v !== null && v !== undefined ? v : '';
+            });
+            json.push(obj);
           });
-          const ws = wb.Sheets[wb.SheetNames[0]];
-          const json = XLSX.utils.sheet_to_json(ws, { defval: "" });
           setPreviewRows(json.map((r, i) => mapServerRow(r, i)));
           setPreviewOpen(true);
         } catch (err) {
@@ -1187,6 +1220,72 @@ function PersonnelTab() {
   const canViewDetails = hasAccess(user, "iis_personnel_details", "view");
   const canSyncHrpms = canEdit(user, "iis_personnel_sync");
 
+  // IIS monitoring data for resigned employees (lazy-loaded)
+  const [monitoringRows, setMonitoringRows] = useState([]);
+  const [monitoringLoaded, setMonitoringLoaded] = useState(false);
+  const loadMonitoringData = useCallback(async () => {
+    if (monitoringLoaded) return;
+    try {
+      const res = await monitoringApi.getAll();
+      setMonitoringRows(res.data?.rows || res.data || []);
+    } catch {
+      // non-critical, silently ignore
+    } finally {
+      setMonitoringLoaded(true);
+    }
+  }, [monitoringLoaded]);
+
+  // Normalize name for fuzzy matching
+  const normPName = (v = '') => String(v).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  // Resigned employees enriched with monitoring data
+  const resignedWithIIS = useMemo(() => {
+    const byEmbId = {};
+    const byName = {};
+    monitoringRows.forEach((row) => {
+      if (row.embId) byEmbId[row.embId] = row;
+      byName[normPName(row.employeeName)] = row;
+    });
+    return data
+      .filter((p) => p.status === 'Resigned')
+      .map((p) => {
+        const mon = byEmbId[p.embId] || byName[normPName(p.name)] || null;
+        return { ...p, _mon: mon };
+      });
+  }, [data, monitoringRows]);
+
+  const accountsExtraColumns = useMemo(() => [
+    {
+      title: 'Latest Pending',
+      key: '_iis_pending',
+      width: 115,
+      align: 'center',
+      sorter: (a, b) => ((a._mon?.latestPendingCount ?? -1) - (b._mon?.latestPendingCount ?? -1)),
+      render: (_, rec) => {
+        if (!rec._mon) return <Text type="secondary" style={{ fontSize: 11 }}>No data</Text>;
+        const count = Number(rec._mon.latestPendingCount) || 0;
+        const bg = count <= 0 ? '#8c8c8c' : count <= 5 ? '#52c41a' : count <= 20 ? '#fa8c16' : '#ff4d4f';
+        return <Badge count={count} showZero overflowCount={Number.MAX_SAFE_INTEGER} style={{ backgroundColor: bg }} />;
+      },
+    },
+    {
+      title: 'Avg. Days',
+      key: '_iis_avgdays',
+      width: 110,
+      align: 'center',
+      sorter: (a, b) => ((a._mon?.averageDaysFromLastActed ?? -1) - (b._mon?.averageDaysFromLastActed ?? -1)),
+      render: (_, rec) => {
+        if (!rec._mon) return <Text type="secondary" style={{ fontSize: 11 }}>-</Text>;
+        const total = Number(rec._mon.averageDaysFromLastActed) || 0;
+        const days = Math.floor(total);
+        const hours = Math.round((total - days) * 24);
+        const label = days === 0 ? `${hours}h` : hours === 0 ? `${days}d` : `${days}d ${hours}h`;
+        const color = total <= 7 ? 'success' : total <= 30 ? 'warning' : 'error';
+        return <Tag color={color} style={{ fontSize: 13, fontWeight: 700 }}>{label}</Tag>;
+      },
+    },
+  ], []);
+
   const fetchData = useCallback(async ({ syncFirst = false, forceRefresh = false } = {}) => {
     setLoading(true);
     let cachedRows = null;
@@ -1253,6 +1352,7 @@ function PersonnelTab() {
         `Sync complete — ${res.data.synced} new, ${res.data.updated} updated`,
       );
       await fetchData({ forceRefresh: true });
+      window.dispatchEvent(new CustomEvent("embr3:iis-personnel-changed"));
     } catch (err) {
       messageApi.error(err?.response?.data?.message || "Sync failed");
     } finally {
@@ -1492,51 +1592,76 @@ function PersonnelTab() {
         </Space>
       </Card>
 
-      <Card size="small" style={{ fontSize: 12 }}>
-        {loading ? (
-          <Skeleton active paragraph={{ rows: 8 }} />
-        ) : (
-          <Table
-            className="iis-accounts-table"
-            dataSource={filtered}
-            columns={columns}
-            rowKey="_id"
-            scroll={{ x: 900 }}
-            size="small"
-            locale={{
-              emptyText: (
-                <div style={{ textAlign: "center", padding: "40px 0" }}>
-                  <Title level={5} style={{ margin: "0 0 8px", fontSize: 14 }}>
-                    No HRPMS Employee Records
-                  </Title>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    Refresh from HRPMS to load employee records.
-                  </Text>
-                </div>
-              ),
-            }}
-            pagination={{
-              pageSize: 20,
-              showSizeChanger: true,
-              showTotal: (t) => `${t} employees`,
-            }}
-            components={{
-              body: {
-                row: ({ children, ...props }) => (
-                  <motion.tr
-                    {...props}
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.18 }}
-                  >
-                    {children}
-                  </motion.tr>
-                ),
-              },
-            }}
-          />
-        )}
-      </Card>
+      <Tabs
+        className="iis-accounts-tabs"
+        onChange={(key) => { if (key === 'resigned-employees') loadMonitoringData(); }}
+        items={[
+          {
+            key: 'employees',
+            label: 'HRPMS Employees',
+            children: (
+              <Card size="small" style={{ fontSize: 12 }}>
+                {loading ? (
+                  <Skeleton active paragraph={{ rows: 8 }} />
+                ) : (
+                  <Table
+                    className="iis-accounts-table"
+                    dataSource={filtered}
+                    columns={columns}
+                    rowKey="_id"
+                    scroll={{ x: 900 }}
+                    size="small"
+                    locale={{
+                      emptyText: (
+                        <div style={{ textAlign: "center", padding: "40px 0" }}>
+                          <Title level={5} style={{ margin: "0 0 8px", fontSize: 14 }}>
+                            No HRPMS Employee Records
+                          </Title>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            Refresh from HRPMS to load employee records.
+                          </Text>
+                        </div>
+                      ),
+                    }}
+                    pagination={{
+                      pageSize: 20,
+                      showSizeChanger: true,
+                      showTotal: (t) => `${t} employees`,
+                    }}
+                    components={{
+                      body: {
+                        row: ({ children, ...props }) => (
+                          <motion.tr
+                            {...props}
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ duration: 0.18 }}
+                          >
+                            {children}
+                          </motion.tr>
+                        ),
+                      },
+                    }}
+                  />
+                )}
+              </Card>
+            ),
+          },
+          {
+            key: 'resigned-employees',
+            label: 'Resigned Employees',
+            children: (
+              <ResignedEmployeesTable
+                rows={resignedWithIIS}
+                loading={loading}
+                canViewDetails={canViewDetails}
+                onView={handleView}
+                extraColumns={accountsExtraColumns}
+              />
+            ),
+          },
+        ]}
+      />
 
       <EmployeeDetailsModal
         open={detailsOpen}

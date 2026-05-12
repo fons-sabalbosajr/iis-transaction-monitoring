@@ -23,7 +23,7 @@ const RESEND_COOLDOWN = 60; // seconds
 
 const pageCopy = {
   login: {
-    title: 'Welcome back',
+    title: 'Welcome!',
     subtitle: 'Access your secured IIS transaction command center.'
   },
   signup: {
