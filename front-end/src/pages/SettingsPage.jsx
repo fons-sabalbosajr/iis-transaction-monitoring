@@ -2,7 +2,6 @@ import {
   BarChartOutlined,
   BgColorsOutlined,
   BellOutlined,
-  CalculatorOutlined,
   CheckOutlined,
   DatabaseOutlined,
   DeleteOutlined,
@@ -12,22 +11,15 @@ import {
   SearchOutlined,
   SunOutlined
 } from '@ant-design/icons';
-import { Alert, Badge, Button, Card, Col, Collapse, Empty, Flex, List, Popconfirm, Row, Select, Slider, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Badge, Button, Card, Collapse, Empty, Flex, List, Popconfirm, Select, Slider, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { motion } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import Swal from 'sweetalert2';
 import { useAuth } from '../context/useAuth.js';
 import { useTheme } from '../context/ThemeContext.jsx';
-import { authApi, adminApi } from '../services/api.js';
+import { authApi, adminApi, getApiMessage } from '../services/api.js';
 import { listAppNotifications, markAllNotificationsRead } from '../utils/appNotifications.js';
 import { canEdit } from '../utils/accessPolicy.js';
-import {
-  AVG_DAYS_FORMULA_OPTIONS,
-  DEFAULT_AVG_DAYS_FORMULA,
-  getAvgDaysFormulaSummary,
-  loadAvgDaysFormulaSettings,
-  saveAvgDaysFormulaSettings
-} from '../utils/iisSummarySettings.js';
 import {
   loadDashboardSettings,
   saveDashboardSettings,
@@ -45,14 +37,11 @@ const fadeIn = {
 
 export default function SettingsPage() {
   const { mode, applySettings, palette, PRESET_COLORS } = useTheme();
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [draftMode, setDraftMode] = useState(mode);
   const [draftPalette, setDraftPalette] = useState({ ...palette });
   const [saved, setSaved] = useState(false);
   const [notifications, setNotifications] = useState([]);
-  const [draftAvgDaysFormula, setDraftAvgDaysFormula] = useState(() => loadAvgDaysFormulaSettings());
-  const [savedAvgDaysFormula, setSavedAvgDaysFormula] = useState(() => loadAvgDaysFormulaSettings());
-  const [formulaSaved, setFormulaSaved] = useState(false);
   const [draftDashboard, setDraftDashboard] = useState(() => loadDashboardSettings());
   const [savedDashboard, setSavedDashboard] = useState(() => loadDashboardSettings());
   const [dashboardSaved, setDashboardSaved] = useState(false);
@@ -73,6 +62,16 @@ export default function SettingsPage() {
   }, [user?.preferences?.dashboardSettings?.defaultTrendSection]);
 
   useEffect(() => {
+    const themeSettings = user?.preferences?.themeSettings;
+    if (!themeSettings?.palette) return;
+    const nextMode = themeSettings.mode === 'dark' ? 'dark' : 'light';
+    const nextPalette = { ...palette, ...themeSettings.palette };
+    setDraftMode(nextMode);
+    setDraftPalette(nextPalette);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.preferences?.themeSettings]);
+
+  useEffect(() => {
     setDraftMode(mode);
     setDraftPalette({ ...palette });
   }, [mode, palette]);
@@ -86,31 +85,26 @@ export default function SettingsPage() {
 
   const isDraftDark = draftMode === 'dark';
   const hasChanges = draftMode !== mode || JSON.stringify(draftPalette) !== JSON.stringify(palette);
-  const hasFormulaChanges = JSON.stringify(draftAvgDaysFormula) !== JSON.stringify(savedAvgDaysFormula);
   const hasDashboardChanges = JSON.stringify(draftDashboard) !== JSON.stringify(savedDashboard);
   const canEditSettings = canEdit(user, 'page_settings');
 
-  const handleSave = () => {
-    applySettings(draftMode, draftPalette);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
-    Swal.fire({ title: 'Settings saved', text: 'Appearance preferences have been applied.', icon: 'success', timer: 1800, showConfirmButton: false });
+  const handleSave = async () => {
+    try {
+      await authApi.updatePreferences({ themeSettings: { mode: draftMode, palette: draftPalette } });
+      applySettings(draftMode, draftPalette);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2500);
+      await refreshUser?.();
+      Swal.fire({ title: 'Settings saved', text: 'Appearance preferences have been applied.', icon: 'success', timer: 1800, showConfirmButton: false });
+    } catch (error) {
+      Swal.fire({ title: 'Settings not saved', text: getApiMessage(error, 'Could not save appearance preferences.'), icon: 'error', timer: 2200, showConfirmButton: false });
+    }
   };
 
   const handleReset = () => {
     setDraftPalette({ primaryColor: '#1677ff', darkPrimaryColor: '#38bdf8', darkSurfaceColor: '#18191a', borderRadius: 6 });
     setDraftMode('light');
   };
-
-  const handleSaveFormula = () => {
-    const next = saveAvgDaysFormulaSettings(draftAvgDaysFormula);
-    setSavedAvgDaysFormula(next);
-    setFormulaSaved(true);
-    setTimeout(() => setFormulaSaved(false), 2500);
-    Swal.fire({ title: 'Formula saved', text: 'IIS transaction summaries will use the updated calculation.', icon: 'success', timer: 1800, showConfirmButton: false });
-  };
-
-  const handleResetFormula = () => setDraftAvgDaysFormula(DEFAULT_AVG_DAYS_FORMULA);
 
   const handleSaveDashboard = async () => {
     const next = saveDashboardSettings(draftDashboard);
@@ -156,21 +150,6 @@ export default function SettingsPage() {
       setDeduping(false);
     }
   };
-
-  const formulaSelect = (field, label) => (
-    <Col xs={24} md={8}>
-      <Flex vertical gap={5}>
-        <Text type="secondary" style={{ fontSize: 11 }}>{label}</Text>
-        <Select
-          size="small"
-          value={draftAvgDaysFormula[field]}
-          onChange={(value) => setDraftAvgDaysFormula((prev) => ({ ...prev, [field]: value }))}
-          disabled={!canEditSettings}
-          options={AVG_DAYS_FORMULA_OPTIONS[field]}
-        />
-      </Flex>
-    </Col>
-  );
 
   const colorSwatches = (field) => (
     <div className="appearance-color-grid">
@@ -370,44 +349,6 @@ export default function SettingsPage() {
                 {dashboardSaved && !hasDashboardChanges && <Alert type="success" showIcon title="Settings saved" style={{ padding: '4px 10px' }} />}
                 <Button type="primary" size="small" disabled={!hasDashboardChanges || !canEditSettings} onClick={handleSaveDashboard} icon={<SaveOutlined />}>Save</Button>
                 <Button size="small" onClick={handleResetDashboard} disabled={!canEditSettings} icon={<ReloadOutlined />}>Reset to Default</Button>
-              </Space>
-            </Flex>
-          </Card>
-        </motion.div>
-      )
-    },
-    {
-      key: 'iis-summary-formula',
-      label: <><CalculatorOutlined /> IIS Summary Formula</>,
-      children: (
-        <motion.div {...fadeIn}>
-          <Card size="small" className="settings-formula-card">
-            <Flex vertical gap={12}>
-              <Alert
-                type="info"
-                showIcon
-                message="Avg Days Acted Upon"
-                description={getAvgDaysFormulaSummary(draftAvgDaysFormula)}
-              />
-              <Card size="small">
-                <Flex vertical gap={6}>
-                  <Text strong style={{ fontSize: 12 }}>Formula</Text>
-                  <Text code style={{ fontSize: 11 }}>avg(days_between(today, selected_date_or_imported_age))</Text>
-                  <Text type="secondary" style={{ fontSize: 11 }}>
-                    The Summary tab groups transactions by receiver, computes the selected age value per chosen record scope, averages those values, and applies the selected rounding rule.
-                  </Text>
-                </Flex>
-              </Card>
-              <Row gutter={[12, 12]}>
-                {formulaSelect('dateSource', 'Date Source')}
-                {formulaSelect('recordScope', 'Record Scope')}
-                {formulaSelect('rounding', 'Rounding')}
-              </Row>
-              <Space wrap>
-                {hasFormulaChanges && <Alert type="warning" showIcon title="Unsaved formula changes" style={{ padding: '4px 10px' }} />}
-                {formulaSaved && !hasFormulaChanges && <Alert type="success" showIcon title="Formula saved" style={{ padding: '4px 10px' }} />}
-                <Button type="primary" size="small" disabled={!hasFormulaChanges || !canEditSettings} onClick={handleSaveFormula} icon={<SaveOutlined />}>Save Formula</Button>
-                <Button size="small" onClick={handleResetFormula} disabled={!hasFormulaChanges || !canEditSettings} icon={<ReloadOutlined />}>Reset</Button>
               </Space>
             </Flex>
           </Card>

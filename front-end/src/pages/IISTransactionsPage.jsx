@@ -11,12 +11,14 @@ import {
   UserSwitchOutlined
 } from '@ant-design/icons';
 import {
+  Alert,
   Avatar,
   Badge,
   Button,
   Card,
   Col,
   Collapse,
+  DatePicker,
   Descriptions,
   Empty,
   Flex,
@@ -36,6 +38,7 @@ import {
   Typography,
   message
 } from 'antd';
+import dayjs from 'dayjs';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/useAuth.js';
@@ -53,18 +56,36 @@ import {
   statusColor,
   typeColor
 } from '../utils/iisTransactions.js';
-import {
-  AVG_DAYS_FORMULA_CHANGED_EVENT,
-  computeAvgDaysActedUpon,
-  loadAvgDaysFormulaSettings
-} from '../utils/iisSummarySettings.js';
 
 const { Text, Title } = Typography;
 
 // ── Module-level data cache (survives component re-mounts) ────────────────
 let _txCache = null;
+let _txGroupCache = null;
 let _txPersonnelCache = null;
 let _txRequest = null;
+const TX_GROUP_CACHE_KEY = 'embr3.iisTransactions.receiverGroups.v1';
+
+const loadSessionTxGroupCache = () => {
+  if (_txGroupCache) return _txGroupCache;
+  try {
+    const stored = sessionStorage.getItem(TX_GROUP_CACHE_KEY);
+    if (!stored) return null;
+    _txGroupCache = JSON.parse(stored);
+    return _txGroupCache;
+  } catch {
+    return null;
+  }
+};
+
+const saveSessionTxGroupCache = (groups) => {
+  _txGroupCache = groups;
+  try {
+    sessionStorage.setItem(TX_GROUP_CACHE_KEY, JSON.stringify(groups));
+  } catch {
+    // Summary cache persistence is best-effort only.
+  }
+};
 
 const AVATAR_COLORS = ['#1677ff', '#0891b2', '#10b981', '#f59e0b', '#e11d48', '#7c3aed', '#0f766e', '#db2777'];
 
@@ -74,6 +95,41 @@ const colorFromName = (name = '') => {
 };
 
 const escapeCsv = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+
+const buildIisTrackerUrl = (transactionNo) =>
+  `https://iis.emb.gov.ph/embis/transactions/tracker?trn_no=${encodeURIComponent(String(transactionNo || '').trim())}`;
+
+const IisNoLink = ({ value, style }) => {
+  const transactionNo = String(value || '').trim();
+  const textStyle = { fontSize: 12, fontWeight: 700, ...style };
+  if (!transactionNo) return <Text code style={textStyle}>—</Text>;
+  return (
+    <Tooltip title="Open IIS tracker">
+      <a href={buildIisTrackerUrl(transactionNo)} target="_blank" rel="noreferrer" style={{ ...textStyle, display: 'inline-block' }}>
+        <Text code style={{ ...textStyle, color: 'inherit' }}>{transactionNo}</Text>
+      </a>
+    </Tooltip>
+  );
+};
+
+const dateInputToTime = (value, endOfDay = false) => {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return 0;
+  const [, year, month, day] = match.map(Number);
+  return new Date(year, month - 1, day, endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0).getTime();
+};
+
+const isWithinLastActedRange = (record, range = {}) => {
+  const startTime = dateInputToTime(range.start);
+  const endTime = dateInputToTime(range.end, true);
+  if (!startTime && !endTime) return true;
+
+  const actedTime = parseDateTime(record?.dateLastActed || record?.dateStarted);
+  if (!actedTime) return false;
+  if (startTime && actedTime < startTime) return false;
+  if (endTime && actedTime > endTime) return false;
+  return true;
+};
 
 const downloadCsv = (rows, filename) => {
   const headers = Object.keys(rows[0] || {});
@@ -88,7 +144,7 @@ const downloadCsv = (rows, filename) => {
 };
 
 function ThreadChatFeed({ threads, resetKey }) {
-  const [pagination, setPagination] = useState({ current: 1, pageSize: 6 });
+  const [pagination, setPagination] = useState({ current: 1, pageSize: 8 });
 
   useEffect(() => {
     setPagination((prev) => ({ ...prev, current: 1 }));
@@ -121,7 +177,7 @@ function ThreadChatFeed({ threads, resetKey }) {
             </Avatar>
             <div className="thread-collapse-info">
               <Space size={5} wrap>
-                <Text code style={{ fontSize: 10 }}>{thread.latest?.transactionNo || '—'}</Text>
+                <IisNoLink value={thread.latest?.transactionNo} style={{ fontSize: 12 }} />
                 <Text strong style={{ fontSize: 12 }}>{senderName}</Text>
                 {thread.latest?.senderEmployee && (
                   <Tag color="green" style={{ fontSize: 10, margin: 0, lineHeight: '16px' }}>Matched</Tag>
@@ -158,7 +214,7 @@ function ThreadChatFeed({ threads, resetKey }) {
               <div className="thread-record-dot" />
               <div className="thread-record-body">
                 <div className="thread-record-header">
-                  <Text code style={{ fontSize: 10 }}>{record.transactionNo || '—'}</Text>
+                  <IisNoLink value={record.transactionNo} style={{ fontSize: 12 }} />
                   {record.type && (
                     <Tag color={typeColor(record.type)} style={{ fontSize: 10, margin: 0 }}>{record.type}</Tag>
                   )}
@@ -200,7 +256,7 @@ function ThreadChatFeed({ threads, resetKey }) {
         pageSize={pagination.pageSize}
         total={threads.length}
         showSizeChanger
-        pageSizeOptions={['6', '10', '20']}
+        pageSizeOptions={['8', '16', '32']}
         showTotal={(total) => `${total} thread${total === 1 ? '' : 's'}`}
         onChange={(current, pageSize) => setPagination({ current, pageSize })}
       />
@@ -262,7 +318,7 @@ function ReceiverThreadModal({ group, open, onClose }) {
 
 
   const recordColumns = [
-    { title: 'IIS No.', dataIndex: 'transactionNo', width: 130, render: (value) => <Text code>{value || '-'}</Text> },
+    { title: 'IIS No.', dataIndex: 'transactionNo', width: 145, render: (value) => <IisNoLink value={value} style={{ fontSize: 13 }} /> },
     { title: 'Sender', dataIndex: 'senderName', width: 230, render: (_, record) => senderCell(record) },
     { title: 'Action / Remarks', dataIndex: 'actionTaken', render: (_, record) => (
       <div className="transaction-modal-note">
@@ -290,7 +346,7 @@ function ReceiverThreadModal({ group, open, onClose }) {
           dataSource={filteredRecords}
           columns={recordColumns}
           scroll={{ x: 860, y: 360 }}
-          pagination={{ pageSize: 8, showSizeChanger: true }}
+          pagination={{ pageSize: 8, showSizeChanger: true, pageSizeOptions: ['8', '16', '32'] }}
         />
       )
     }
@@ -305,7 +361,7 @@ function ReceiverThreadModal({ group, open, onClose }) {
       width={1500}
       destroyOnClose
       className="transaction-thread-modal"
-      styles={{ body: { display: 'flex', flexDirection: 'column', height: '80vh', overflow: 'hidden', padding: '12px 24px' } }}
+      styles={{ body: { display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 150px)', overflow: 'hidden', padding: '12px 24px' } }}
     >
       <Flex vertical gap={10} style={{ width: '100%', flex: 1, minHeight: 0 }}>
         <Row gutter={[10, 10]} align="stretch" style={{ flexShrink: 0 }}>
@@ -384,7 +440,7 @@ function ReceiverThreadModal({ group, open, onClose }) {
           </Space>
         </Card>
 
-        <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+        <div className="transaction-modal-tabs">
           <Tabs size="small" items={tabItems} />
         </div>
       </Flex>
@@ -396,21 +452,26 @@ export default function IISTransactionsPage() {
   const { user } = useAuth();
   const [messageApi, contextHolder] = message.useMessage();
   const [transactions, setTransactions] = useState(() => _txCache || []);
+  const [receiverGroupRows, setReceiverGroupRows] = useState(() => loadSessionTxGroupCache() || []);
   const [personnelRows, setPersonnelRows] = useState(() => _txPersonnelCache || []);
-  const [loading, setLoading] = useState(!_txCache);
+  const [loading, setLoading] = useState(!loadSessionTxGroupCache());
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState([]);
   const [statusFilter, setStatusFilter] = useState([]);
-  const [fileFilter, setFileFilter] = useState([]);
+  const [lastActedRange, setLastActedRange] = useState({ start: '', end: '' });
   const [matchFilter, setMatchFilter] = useState('all');
   const [selectedGroup, setSelectedGroup] = useState(null);
+  const [loadingGroupKey, setLoadingGroupKey] = useState(null);
+  const [matchGroup, setMatchGroup] = useState(null);
+  const [matchEmployeeId, setMatchEmployeeId] = useState(undefined);
+  const [matchingReceiver, setMatchingReceiver] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportOptions, setExportOptions] = useState({
     mode: 'summary',
     search: '',
     typeFilter: [],
     statusFilter: [],
-    fileFilter: [],
+    lastActedRange: { start: '', end: '' },
     matchFilter: 'all'
   });
   const [activeTab, setActiveTab] = useState('transactions');
@@ -418,23 +479,23 @@ export default function IISTransactionsPage() {
   const [summaryEmpTypeFilter, setSummaryEmpTypeFilter] = useState([]);
   const [summaryDivFilter, setSummaryDivFilter] = useState([]);
   const [summaryPagination, setSummaryPagination] = useState({ current: 1, pageSize: 15 });
-  const [txPagination, setTxPagination] = useState({ current: 1, pageSize: 10 });
-  const [avgDaysFormula, setAvgDaysFormula] = useState(() => loadAvgDaysFormulaSettings());
-  const [summaryNow, setSummaryNow] = useState(null);
+  const [txPagination, setTxPagination] = useState({ current: 1, pageSize: 8 });
 
   const canViewThreads = hasAccess(user, 'iis_transactions_details');
+  const canMatchReceivers = hasAccess(user, 'iis_transactions_upload', 'edit');
 
   const loadData = useCallback(async (event) => {
     const isUploadEvent = event?.type === 'embr3:iis-transactions-changed';
-    const eventRows = isUploadEvent && Array.isArray(event?.detail?.rows) ? event.detail.rows : null;
 
     if (isUploadEvent) {
       _txCache = null;
+      _txGroupCache = null;
       _txRequest = null;
     }
 
-    if (!event && _txCache) {
-      setTransactions(_txCache);
+    if (!event && _txGroupCache) {
+      setReceiverGroupRows(_txGroupCache);
+      setTransactions(_txCache || []);
       setPersonnelRows(_txPersonnelCache || []);
       setLoading(false);
       return;
@@ -443,34 +504,37 @@ export default function IISTransactionsPage() {
     setLoading(true);
     try {
       if (!_txRequest) {
-        const transactionPromise = eventRows ? Promise.resolve({ data: { data: eventRows } }) : transactionApi.getAll();
         _txRequest = Promise.all([
           personnelApi.getAll(),
-          transactionPromise
+          transactionApi.getReceiverGroups()
         ]).finally(() => {
           _txRequest = null;
         });
       }
-      const [personnelRes, transactionRes] = await _txRequest;
+      const [personnelRes, groupRes] = await _txRequest;
       const employees = personnelRes.data.data || [];
-      const storedRows = transactionRes.data.data || [];
-      const rows = Array.isArray(storedRows) ? attachTransactionsEmployeeMatches(storedRows, employees) : [];
-      const sorted = sortTransactions(rows);
-      setTransactions(sorted);
+      const groups = groupRes.data.data || [];
+      setReceiverGroupRows(groups);
+      setTransactions(_txCache || []);
       setPersonnelRows(employees);
-      _txCache = sorted;
+      saveSessionTxGroupCache(groups);
       _txPersonnelCache = employees;
     } catch (error) {
-      if (_txCache) {
-        setTransactions(_txCache);
+      if (_txGroupCache) {
+        setReceiverGroupRows(_txGroupCache);
+        setTransactions(_txCache || []);
         messageApi.warning('Showing cached IIS transaction data while the server refresh is unavailable.');
       } else {
-        messageApi.error(getApiMessage(error, 'Failed to load IIS transaction data.'));
+        if (receiverGroupRows.length) {
+          messageApi.warning('Keeping current IIS transaction data while refresh is unavailable.');
+        } else {
+          messageApi.error(getApiMessage(error, 'Failed to load IIS transaction data.'));
+        }
       }
     } finally {
       setLoading(false);
     }
-  }, [messageApi]);
+  }, [messageApi, receiverGroupRows.length]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -484,25 +548,19 @@ export default function IISTransactionsPage() {
   }, [loadData]);
 
   useEffect(() => {
-    const refreshFormula = () => setAvgDaysFormula(loadAvgDaysFormulaSettings());
-    window.addEventListener(AVG_DAYS_FORMULA_CHANGED_EVENT, refreshFormula);
-    return () => window.removeEventListener(AVG_DAYS_FORMULA_CHANGED_EVENT, refreshFormula);
-  }, []);
-
-  useEffect(() => {
-    setSummaryNow(Date.now());
-    const timer = window.setInterval(() => setSummaryNow(Date.now()), 60 * 60 * 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
     setSummaryPagination((prev) => ({ ...prev, current: 1 }));
   }, [summarySearch, summaryEmpTypeFilter, summaryDivFilter]);
 
-  const receiverGroups = useMemo(() => buildReceiverGroups(transactions), [transactions]);
-  const availableTypes = useMemo(() => [...new Set(transactions.map((transaction) => transaction.type).filter(Boolean))].sort(), [transactions]);
-  const availableStatuses = useMemo(() => [...new Set(transactions.map((transaction) => transaction.status).filter(Boolean))].sort(), [transactions]);
-  const availableFiles = useMemo(() => [...new Set(transactions.map((transaction) => transaction.sourceFile).filter(Boolean))].sort(), [transactions]);
+  useEffect(() => {
+    setTxPagination((prev) => ({ ...prev, current: 1 }));
+  }, [lastActedRange, matchFilter, search, statusFilter, typeFilter]);
+
+  const receiverGroups = useMemo(
+    () => (receiverGroupRows.length ? receiverGroupRows : buildReceiverGroups(transactions)),
+    [receiverGroupRows, transactions],
+  );
+  const availableTypes = useMemo(() => [...new Set(receiverGroups.flatMap((group) => group.types || []).filter(Boolean))].sort(), [receiverGroups]);
+  const availableStatuses = useMemo(() => [...new Set(receiverGroups.flatMap((group) => group.statuses || []).filter(Boolean))].sort(), [receiverGroups]);
 
   const filteredGroups = useMemo(() => receiverGroups.filter((group) => {
     const query = normalizeName(search);
@@ -511,44 +569,30 @@ export default function IISTransactionsPage() {
         group.receiverName,
         group.receiverEmployee?.embId,
         ...group.senders,
-        ...group.transactions.flatMap((transaction) => [transaction.transactionNo, transaction.subject, transaction.companyName])
+        ...(group.rawReceiverNames || []),
       ].filter(Boolean).join(' '));
       if (!haystack.includes(query)) return false;
     }
-    if (typeFilter.length && !group.transactions.some((transaction) => typeFilter.includes(transaction.type))) return false;
-    if (statusFilter.length && !group.transactions.some((transaction) => statusFilter.includes(transaction.status))) return false;
-    if (fileFilter.length && !group.transactions.some((transaction) => fileFilter.includes(transaction.sourceFile))) return false;
+    if (typeFilter.length && !(group.types || []).some((type) => typeFilter.includes(type))) return false;
+    if (statusFilter.length && !(group.statuses || []).some((status) => statusFilter.includes(status))) return false;
+    if (!isWithinLastActedRange(group.latest, lastActedRange)) return false;
     if (matchFilter === 'matched' && !group.receiverEmployee) return false;
     if (matchFilter === 'unmatched' && group.receiverEmployee) return false;
     return true;
-  }), [fileFilter, matchFilter, receiverGroups, search, statusFilter, typeFilter]);
+  }), [lastActedRange, matchFilter, receiverGroups, search, statusFilter, typeFilter]);
 
   const stats = useMemo(() => ({
     receivers: receiverGroups.length,
-    threads: receiverGroups.reduce((total, group) => total + group.threads.length, 0),
-    rows: transactions.length,
+    threads: receiverGroups.reduce((total, group) => total + (group.threadCount ?? group.threads?.length ?? 0), 0),
+    rows: receiverGroups.reduce((total, group) => total + (group.rowCount ?? group.transactions?.length ?? 0), 0),
     matchedReceivers: receiverGroups.filter((group) => group.receiverEmployee).length
-  }), [receiverGroups, transactions.length]);
+  }), [receiverGroups]);
 
   const summaryData = useMemo(() => {
-    // Build sets for resigned lookup from live personnel data (most up-to-date)
-    const resignedEmbIds = new Set(
-      personnelRows.filter((p) => normalizeName(p.status) === 'resigned' && p.embId).map((p) => p.embId)
-    );
-    const resignedNames = new Set(
-      personnelRows.filter((p) => normalizeName(p.status) === 'resigned').map((p) => normalizeName(p.name))
-    );
-    const isResignedGroup = (group) => {
-      const embId = group.receiverEmployee?.embId;
-      const name = normalizeName(group.receiverEmployee?.name || group.receiverName);
-      return (embId && resignedEmbIds.has(embId)) || resignedNames.has(name);
-    };
-
     return receiverGroups
-      .filter((group) => !isResignedGroup(group))
       .map((group) => {
-        const pendingCount = group.transactions.length;
-        const avgDays = summaryNow ? computeAvgDaysActedUpon(group, avgDaysFormula, summaryNow) : null;
+        const pendingCount = group.rowCount ?? group.transactions?.length ?? 0;
+        const avgDays = group.avgDays ?? 0;
         return {
           key: group.key,
           name: group.receiverEmployee?.name || group.receiverName,
@@ -560,7 +604,7 @@ export default function IISTransactionsPage() {
           matched: Boolean(group.receiverEmployee),
         };
       });
-  }, [avgDaysFormula, personnelRows, receiverGroups, summaryNow]);
+  }, [receiverGroups]);
 
   const summaryEmpTypes = useMemo(() => [...new Set(summaryData.map((r) => r.employeeType).filter(Boolean))].sort(), [summaryData]);
   const summaryDivisions = useMemo(() => [...new Set(summaryData.map((r) => r.division).filter(Boolean))].sort(), [summaryData]);
@@ -593,6 +637,89 @@ export default function IISTransactionsPage() {
         return { ...p, _summary: sumRow, _group: group };
       });
   }, [summaryData, personnelRows, receiverGroups]);
+
+  const employeeOptions = useMemo(() => personnelRows
+    .filter((employee) => employee?._id && employee?.name)
+    .map((employee) => ({
+      value: String(employee._id),
+      label: `${employee.name}${employee.embId ? ` - ${employee.embId}` : ''}${employee.division ? ` - ${employee.division}` : ''}`,
+      employee,
+    }))
+    .sort((left, right) => left.label.localeCompare(right.label)), [personnelRows]);
+
+  const hydrateReceiverGroup = useCallback(async (group) => {
+    if (group?.transactions?.length) return group;
+    const receiverNames = (group?.rawReceiverNames?.length ? group.rawReceiverNames : [group?.receiverName]).filter(Boolean);
+    const res = await transactionApi.getAll({ receiverNames: receiverNames.join(','), limit: 10000 });
+    const rows = attachTransactionsEmployeeMatches(res.data.data || [], personnelRows);
+    const detailGroups = buildReceiverGroups(sortTransactions(rows));
+    const detail = detailGroups.find((item) => item.receiverEmployee?._id === group.receiverEmployee?._id)
+      || detailGroups.find((item) => normalizeName(item.receiverName) === normalizeName(group.receiverName))
+      || detailGroups[0];
+    if (!detail) return { ...group, transactions: [], threads: [] };
+    return {
+      ...group,
+      ...detail,
+      rawReceiverNames: receiverNames,
+      rowCount: detail.transactions.length,
+      threadCount: detail.threads.length,
+    };
+  }, [personnelRows]);
+
+  const openReceiverGroup = useCallback(async (group) => {
+    if (!canViewThreads) return;
+    setLoadingGroupKey(group.key);
+    try {
+      setSelectedGroup(await hydrateReceiverGroup(group));
+    } catch (error) {
+      messageApi.error(getApiMessage(error, 'Failed to load receiver transactions.'));
+    } finally {
+      setLoadingGroupKey(null);
+    }
+  }, [canViewThreads, hydrateReceiverGroup, messageApi]);
+
+  const openMatchModal = (group) => {
+    setMatchGroup(group);
+    setMatchEmployeeId(undefined);
+  };
+
+  const handleMatchReceiver = async () => {
+    if (!matchGroup || !matchEmployeeId) return;
+    const receiverNames = (matchGroup.rawReceiverNames?.length ? matchGroup.rawReceiverNames : [matchGroup.receiverName]).filter(Boolean);
+    setMatchingReceiver(true);
+    try {
+      const res = await transactionApi.matchReceiver({ receiverNames, employeeId: matchEmployeeId });
+      const selectedEmployee = employeeOptions.find((option) => option.value === matchEmployeeId)?.employee;
+      if (selectedEmployee) {
+        const matchedEmployee = {
+          _id: selectedEmployee._id,
+          embId: selectedEmployee.embId || '',
+          name: selectedEmployee.name || '',
+          employeeType: selectedEmployee.employeeType || '',
+          division: selectedEmployee.division || '',
+          section: selectedEmployee.section || '',
+          status: selectedEmployee.status || '',
+        };
+        const nextGroups = receiverGroupRows.map((group) => (
+          group.key === matchGroup.key
+            ? { ...group, receiverName: matchedEmployee.name || group.receiverName, receiverEmployee: matchedEmployee }
+            : group
+        ));
+        setReceiverGroupRows(nextGroups);
+        saveSessionTxGroupCache(nextGroups);
+      }
+      messageApi.success(`Matched ${res.data.matchedTotal || res.data.matched || 0} transaction row${(res.data.matchedTotal || res.data.matched) === 1 ? '' : 's'}.`);
+      setMatchGroup(null);
+      setMatchEmployeeId(undefined);
+      _txCache = null;
+      _txGroupCache = null;
+      window.dispatchEvent(new CustomEvent('embr3:iis-transactions-changed', { detail: { rows: null } }));
+    } catch (error) {
+      messageApi.error(getApiMessage(error, 'Failed to match receiver.'));
+    } finally {
+      setMatchingReceiver(false);
+    }
+  };
 
   const txExtraColumns = useMemo(() => [
     {
@@ -634,23 +761,25 @@ export default function IISTransactionsPage() {
       render: (_, rec) => {
         if (!rec._group) return <Text type="secondary" style={{ fontSize: 11 }}>No records</Text>;
         return (
-          <Tooltip title={`View ${rec._group.transactions.length} transaction${rec._group.transactions.length === 1 ? '' : 's'}`}>
+          <Tooltip title={`View ${rec._group.rowCount ?? rec._group.transactions?.length ?? 0} transaction${(rec._group.rowCount ?? rec._group.transactions?.length ?? 0) === 1 ? '' : 's'}`}>
             <Button
               size="small"
               icon={<EyeOutlined />}
-              onClick={() => setSelectedGroup(rec._group)}
+              onClick={() => openReceiverGroup(rec._group)}
             >
-              {rec._group.transactions.length}
+              {rec._group.rowCount ?? rec._group.transactions?.length ?? 0}
             </Button>
           </Tooltip>
         );
       },
     },
-  ].filter(Boolean), [canViewThreads, setSelectedGroup]);
+  ].filter(Boolean), [canViewThreads, openReceiverGroup]);
 
   const resetFilters = () => {
+    setSearch('');
+    setTypeFilter([]);
     setStatusFilter([]);
-    setFileFilter([]);
+    setLastActedRange({ start: '', end: '' });
     setMatchFilter('all');
   };
 
@@ -660,7 +789,7 @@ export default function IISTransactionsPage() {
       search,
       typeFilter,
       statusFilter,
-      fileFilter,
+      lastActedRange,
       matchFilter
     });
     setExportOpen(true);
@@ -671,7 +800,7 @@ export default function IISTransactionsPage() {
     if (options.matchFilter === 'unmatched' && group.receiverEmployee) return [];
 
     const query = normalizeName(options.search);
-    return group.transactions.filter((record) => {
+    return (group.transactions || []).filter((record) => {
       if (query) {
         const haystack = normalizeName([
           group.receiverName,
@@ -688,15 +817,51 @@ export default function IISTransactionsPage() {
       }
       if (options.typeFilter.length && !options.typeFilter.includes(record.type)) return false;
       if (options.statusFilter.length && !options.statusFilter.includes(record.status)) return false;
-      if (options.fileFilter.length && !options.fileFilter.includes(record.sourceFile)) return false;
+      if (!isWithinLastActedRange(record, options.lastActedRange)) return false;
       return true;
     });
   };
 
-  const handleExportCsv = () => {
-    const groups = receiverGroups
-      .map((group) => ({ group, records: getExportRecords(group, exportOptions) }))
-      .filter(({ records }) => records.length > 0);
+  const exportGroupMatches = (group, options) => {
+    if (options.matchFilter === 'matched' && !group.receiverEmployee) return false;
+    if (options.matchFilter === 'unmatched' && group.receiverEmployee) return false;
+    const query = normalizeName(options.search);
+    if (query) {
+      const haystack = normalizeName([
+        group.receiverName,
+        group.receiverEmployee?.embId,
+        ...(group.rawReceiverNames || []),
+        ...(group.senders || []),
+      ].filter(Boolean).join(' '));
+      if (!haystack.includes(query)) return false;
+    }
+    if (options.typeFilter.length && !(group.types || []).some((type) => options.typeFilter.includes(type))) return false;
+    if (options.statusFilter.length && !(group.statuses || []).some((status) => options.statusFilter.includes(status))) return false;
+    if (!isWithinLastActedRange(group.latest, options.lastActedRange)) return false;
+    return true;
+  };
+
+  const handleExportCsv = async () => {
+    let exportGroups = receiverGroups;
+    try {
+      if (exportOptions.mode === 'rows') {
+        const res = await transactionApi.getAll({ limit: 10000 });
+        const rows = attachTransactionsEmployeeMatches(res.data.data || [], personnelRows);
+        const sorted = sortTransactions(rows);
+        _txCache = sorted;
+        setTransactions(sorted);
+        exportGroups = buildReceiverGroups(sorted);
+      }
+    } catch (error) {
+      messageApi.error(getApiMessage(error, 'Failed to prepare transaction export.'));
+      return;
+    }
+
+    const groups = exportOptions.mode === 'rows'
+      ? exportGroups
+        .map((group) => ({ group, records: getExportRecords(group, exportOptions) }))
+        .filter(({ records }) => records.length > 0)
+      : exportGroups.filter((group) => exportGroupMatches(group, exportOptions)).map((group) => ({ group, records: [] }));
 
     const rows = exportOptions.mode === 'rows'
       ? groups.flatMap(({ group, records }) => records.map((record) => ({
@@ -716,22 +881,21 @@ export default function IISTransactionsPage() {
         dateLastActed: formatDateTime(record.dateLastActed),
         sourceFile: record.sourceFile || ''
       })))
-      : groups.map(({ group, records }) => {
-        const latest = sortTransactions(records)[0];
-        const senders = [...new Set(records.map((record) => record.senderEmployee?.name || record.senderName).filter(Boolean))];
-        const statuses = [...new Set(records.map((record) => record.status).filter(Boolean))];
-        const sourceFiles = [...new Set(records.map((record) => record.sourceFile).filter(Boolean))];
-        const threadCount = new Set(records.map((record) => record.transactionKey || record.transactionNo || record.id).filter(Boolean)).size || records.length;
+      : groups.map(({ group }) => {
+        const senders = group.senders || [];
+        const statuses = group.statuses || [];
+        const sourceFiles = group.sourceFiles || [];
+        const threadCount = group.threadCount ?? group.threads?.length ?? 0;
         return {
           receiver: group.receiverName,
           receiverEmbId: group.receiverEmployee?.embId || '',
           receiverDivision: group.receiverEmployee?.division || '',
           receiverMatch: group.receiverEmployee ? 'Matched' : 'Unmatched',
           threads: threadCount,
-          transactionRows: records.length,
+          transactionRows: group.rowCount ?? group.transactions?.length ?? 0,
           senders: senders.join('; '),
           statuses: statuses.join('; '),
-          latestActed: formatDateTime(latest?.dateLastActed || latest?.dateStarted),
+          latestActed: formatDateTime(group.latest?.dateLastActed || group.latest?.dateStarted),
           sourceFiles: sourceFiles.join('; ')
         };
       });
@@ -783,16 +947,19 @@ export default function IISTransactionsPage() {
       dataIndex: 'threads',
       key: 'threads',
       width: 110,
-      sorter: (left, right) => left.threads.length - right.threads.length,
-      render: (threads) => <Badge color="#1677ff" text={`${threads.length} thread${threads.length === 1 ? '' : 's'}`} />
+      sorter: (left, right) => (left.threadCount ?? left.threads?.length ?? 0) - (right.threadCount ?? right.threads?.length ?? 0),
+      render: (_, group) => {
+        const count = group.threadCount ?? group.threads?.length ?? 0;
+        return <Badge color="#1677ff" text={`${count} thread${count === 1 ? '' : 's'}`} />;
+      }
     },
     {
       title: 'Rows',
       dataIndex: 'transactions',
       key: 'transactions',
       width: 100,
-      sorter: (left, right) => left.transactions.length - right.transactions.length,
-      render: (rows) => <Text strong>{rows.length}</Text>
+      sorter: (left, right) => (left.rowCount ?? left.transactions?.length ?? 0) - (right.rowCount ?? right.transactions?.length ?? 0),
+      render: (_, group) => <Text strong>{group.rowCount ?? group.transactions?.length ?? 0}</Text>
     },
     {
       title: 'Sender',
@@ -825,11 +992,28 @@ export default function IISTransactionsPage() {
       title: 'Action',
       key: 'action',
       fixed: 'right',
-      width: 72,
+      width: 132,
       render: (_, group) => (
-        <Tooltip title="View conversation threads">
-          <Button size="small" shape="circle" icon={<EyeOutlined />} disabled={!canViewThreads} onClick={() => setSelectedGroup(group)} aria-label="View conversation threads" />
-        </Tooltip>
+        <Space size={4}>
+          {!group.receiverEmployee && canMatchReceivers && (
+            <Tooltip title="Match this receiver to an HRPMS employee">
+              <Button size="small" icon={<UserSwitchOutlined />} onClick={() => openMatchModal(group)}>
+                Match
+              </Button>
+            </Tooltip>
+          )}
+          <Tooltip title="View conversation threads">
+            <Button
+              size="small"
+              shape="circle"
+              icon={<EyeOutlined />}
+              disabled={!canViewThreads}
+              loading={loadingGroupKey === group.key}
+              onClick={() => openReceiverGroup(group)}
+              aria-label="View conversation threads"
+            />
+          </Tooltip>
+        </Space>
       )
     }
   ];
@@ -904,44 +1088,51 @@ export default function IISTransactionsPage() {
   const transactionsTabContent = (
     <>
       <Card size="small" className="transaction-filter-card" style={{ marginBottom: 12 }}>
-        <Space wrap align="center">
+        <div className="transaction-filter-grid">
           <Input
+            className="transaction-filter-search"
             prefix={<SearchOutlined />}
             placeholder="Search receiver, sender, IIS no., company, subject"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             allowClear
-            style={{ width: 340 }}
           />
           <Select
+            className="transaction-filter-control"
             mode="multiple"
             allowClear
             placeholder="Type"
             prefix={<FilterOutlined />}
             value={typeFilter}
             onChange={setTypeFilter}
-            style={{ minWidth: 180 }}
             options={availableTypes.map((type) => ({ value: type, label: type }))}
           />
           <Select
+            className="transaction-filter-control"
             mode="multiple"
             allowClear
             placeholder="Status"
             value={statusFilter}
             onChange={setStatusFilter}
-            style={{ minWidth: 160 }}
             options={availableStatuses.map((status) => ({ value: status, label: status }))}
           />
-          <Select
-            mode="multiple"
+          <DatePicker.RangePicker
+            className="transaction-date-range-filter"
+            placeholder={['Last Acted From', 'To']}
+            value={[
+              lastActedRange.start ? dayjs(lastActedRange.start) : null,
+              lastActedRange.end ? dayjs(lastActedRange.end) : null,
+            ]}
+            onChange={(_, dateStrings) => {
+              setLastActedRange({
+                start: dateStrings[0] || '',
+                end: dateStrings[1] || '',
+              });
+            }}
             allowClear
-            placeholder="Source File"
-            value={fileFilter}
-            onChange={setFileFilter}
-            style={{ minWidth: 190 }}
-            options={availableFiles.map((fileName) => ({ value: fileName, label: fileName }))}
           />
           <Segmented
+            className="transaction-match-filter"
             value={matchFilter}
             onChange={setMatchFilter}
             options={[
@@ -950,14 +1141,14 @@ export default function IISTransactionsPage() {
               { label: 'Unmatched', value: 'unmatched', icon: <UserOutlined /> }
             ]}
           />
-          <Button icon={<ReloadOutlined />} onClick={resetFilters}>Reset Filters</Button>
-        </Space>
+          <Button className="transaction-filter-reset" icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
+        </div>
       </Card>
 
       <Card className="transaction-table-card">
-        {loading ? (
+        {loading && receiverGroups.length === 0 ? (
           <Skeleton active paragraph={{ rows: 8 }} />
-        ) : transactions.length === 0 ? (
+        ) : receiverGroups.length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No IIS transactions uploaded yet" />
         ) : (
           <Table
@@ -971,7 +1162,7 @@ export default function IISTransactionsPage() {
               current: txPagination.current,
               pageSize: txPagination.pageSize,
               showSizeChanger: true,
-              pageSizeOptions: [10, 20, 50],
+              pageSizeOptions: [8, 16, 32, 50],
               showTotal: (total) => `${total} receiver${total === 1 ? '' : 's'}`,
               onChange: (current, pageSize) => setTxPagination({ current, pageSize })
             }}
@@ -1089,9 +1280,9 @@ export default function IISTransactionsPage() {
           <Text type="secondary" style={{ fontSize: 12 }}>Receiver-focused transaction threads from uploaded IIS Excel extracts</Text>
         </div>
         <Space wrap>
-          <Button icon={<ReloadOutlined />} onClick={() => { _txCache = null; loadData(); }} loading={loading}>Reload</Button>
+          <Button icon={<ReloadOutlined />} onClick={() => { _txCache = null; _txGroupCache = null; sessionStorage.removeItem(TX_GROUP_CACHE_KEY); loadData(); }} loading={loading}>Reload</Button>
           {activeTab === 'transactions' && (
-            <Button icon={<DownloadOutlined />} disabled={transactions.length === 0} onClick={openExportModal}>Export CSV</Button>
+            <Button icon={<DownloadOutlined />} disabled={receiverGroups.length === 0} onClick={openExportModal}>Export CSV</Button>
           )}
         </Space>
       </div>
@@ -1106,7 +1297,7 @@ export default function IISTransactionsPage() {
           <Col xs={12} lg={6} key={stat.title}>
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.05 }}>
               <Card size="small" className="transaction-stat-card">
-                {loading && !transactions.length
+                {loading && !receiverGroups.length
                   ? <Skeleton active paragraph={false} />
                   : <Statistic title={stat.title} value={stat.value} prefix={<span style={{ color: stat.color }}>{stat.icon}</span>} />}
               </Card>
@@ -1121,6 +1312,35 @@ export default function IISTransactionsPage() {
         items={pageTabItems}
         className="iis-transactions-tabs"
       />
+      <Modal
+        title="Match Receiver"
+        open={Boolean(matchGroup)}
+        onCancel={() => { setMatchGroup(null); setMatchEmployeeId(undefined); }}
+        onOk={handleMatchReceiver}
+        okText="Save Match"
+        okButtonProps={{ disabled: !matchEmployeeId, loading: matchingReceiver, icon: <UserSwitchOutlined /> }}
+        confirmLoading={matchingReceiver}
+        destroyOnClose
+      >
+        <Flex vertical gap={12}>
+          <Alert
+            type="info"
+            showIcon
+            message={matchGroup?.receiverName || 'Unmatched receiver'}
+            description={`This will update every iis-data row for ${matchGroup?.rawReceiverNames?.join(', ') || matchGroup?.receiverName || ''} to use the selected HRPMS employee profile.`}
+          />
+          <Select
+            showSearch
+            allowClear
+            placeholder="Select existing HRPMS employee"
+            value={matchEmployeeId}
+            onChange={setMatchEmployeeId}
+            options={employeeOptions}
+            optionFilterProp="label"
+            style={{ width: '100%' }}
+          />
+        </Flex>
+      </Modal>
       <Modal
         title="Export IIS Transactions"
         open={exportOpen}
@@ -1163,14 +1383,18 @@ export default function IISTransactionsPage() {
               />
             </Col>
             <Col xs={24} md={12}>
-              <Select
-                mode="multiple"
-                allowClear
-                placeholder="Source File"
-                value={exportOptions.fileFilter}
-                onChange={(value) => setExportOptions((prev) => ({ ...prev, fileFilter: value }))}
+              <DatePicker.RangePicker
                 style={{ width: '100%' }}
-                options={availableFiles.map((fileName) => ({ value: fileName, label: fileName }))}
+                placeholder={['Last Acted From', 'To']}
+                value={[
+                  exportOptions.lastActedRange.start ? dayjs(exportOptions.lastActedRange.start) : null,
+                  exportOptions.lastActedRange.end ? dayjs(exportOptions.lastActedRange.end) : null,
+                ]}
+                onChange={(_, dateStrings) => setExportOptions((prev) => ({
+                  ...prev,
+                  lastActedRange: { start: dateStrings[0] || '', end: dateStrings[1] || '' }
+                }))}
+                allowClear
               />
             </Col>
             <Col xs={24} md={12}>

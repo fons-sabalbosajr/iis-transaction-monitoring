@@ -3,6 +3,7 @@ import Swal from 'sweetalert2';
 import { authApi, getApiMessage } from '../services/api.js';
 import { secureStorage } from '../utils/secureStorage.js';
 import { AuthContext } from './authContextValue.js';
+import { useTheme } from './ThemeContext.jsx';
 
 const storeUserProfile = (user) =>
   secureStorage.setItem('userProfile', {
@@ -10,17 +11,28 @@ const storeUserProfile = (user) =>
     email: user.email,
     role: user.role,
     accessPolicy: user.accessPolicy || {},
+    preferences: user.preferences || {},
     approvalStatus: user.approvalStatus || 'approved'
   });
 
 export const AuthProvider = ({ children }) => {
+  const { applySettings } = useTheme();
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  const applyUserTheme = useCallback((profile) => {
+    const settings = profile?.preferences?.themeSettings;
+    if (!settings || typeof settings !== 'object') return;
+    const mode = settings.mode === 'dark' ? 'dark' : 'light';
+    const palette = settings.palette && typeof settings.palette === 'object' ? settings.palette : null;
+    if (palette) applySettings(mode, palette);
+  }, [applySettings]);
 
   const refreshUser = useCallback(async () => {
     try {
       const { data } = await authApi.me();
       setUser(data.user);
+      applyUserTheme(data.user);
       await storeUserProfile(data.user);
     } catch {
       setUser(null);
@@ -28,7 +40,7 @@ export const AuthProvider = ({ children }) => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyUserTheme]);
 
   useEffect(() => {
     refreshUser();
@@ -44,15 +56,17 @@ export const AuthProvider = ({ children }) => {
       return { requiresVerification: true, email: data.email };
     }
     setUser(data.user);
+    applyUserTheme(data.user);
     await storeUserProfile(data.user);
     return data.user;
-  }, []);
+  }, [applyUserTheme]);
 
   // Throws error with .requiresVerification + .email if not yet verified
   const login = useCallback(async (payload) => {
     try {
       const { data } = await authApi.login(payload);
       setUser(data.user);
+      applyUserTheme(data.user);
       await storeUserProfile(data.user);
       return data.user;
     } catch (error) {
@@ -71,22 +85,24 @@ export const AuthProvider = ({ children }) => {
       }
       throw error;
     }
-  }, []);
+  }, [applyUserTheme]);
 
   const loginGuest = useCallback(async () => {
     const { data } = await authApi.guestLogin();
     setUser(data.user);
+    applyUserTheme(data.user);
     await storeUserProfile(data.user);
     return data.user;
-  }, []);
+  }, [applyUserTheme]);
 
   // Called after the user enters the 6-digit code
   const verifyEmail = useCallback(async (email, code) => {
     const { data } = await authApi.verifyEmail({ email, code });
     setUser(data.user);
+    applyUserTheme(data.user);
     await storeUserProfile(data.user);
     return data.user;
-  }, []);
+  }, [applyUserTheme]);
 
   const logout = useCallback(async () => {
     try {
@@ -95,7 +111,7 @@ export const AuthProvider = ({ children }) => {
       Swal.fire('Logout notice', getApiMessage(error, 'The session was cleared locally.'), 'info');
     } finally {
       setUser(null);
-      secureStorage.clear();
+      secureStorage.removeItem('userProfile');
     }
   }, []);
 

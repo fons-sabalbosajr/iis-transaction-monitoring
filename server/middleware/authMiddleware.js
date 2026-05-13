@@ -10,7 +10,7 @@ export const protect = async (req, res, next) => {
     }
 
     const decoded = verifyAuthToken(token);
-    const user = await User.findById(decoded.sub).select('_id name email role accessPolicy emailVerified lastLoginAt createdAt');
+    const user = await User.findById(decoded.sub).select('_id name email role accessPolicy preferences emailVerified lastLoginAt createdAt');
 
     if (!user) {
       return res.status(401).json({ message: 'Session is no longer valid.' });

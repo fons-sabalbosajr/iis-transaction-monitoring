@@ -45,16 +45,19 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../context/useAuth.js";
 import ResignedEmployeesTable from "../components/ResignedEmployeesTable.jsx";
-import { personnelApi, monitoringApi } from "../services/api.js";
+import { personnelApi, transactionApi } from "../services/api.js";
 import { canEdit, hasAccess } from "../utils/accessPolicy.js";
 import { secureSessionStorage } from "../utils/secureStorage.js";
 import ExcelJS from "exceljs";
 
 const { Title, Text } = Typography;
 const PERSONNEL_CACHE_KEY = "iis.personnel.rows";
+const ACCOUNTS_MONITORING_CACHE_KEY = "embr3.iisAccounts.monitoringRows.v1";
 const HRPMS_SYNC_SESSION_KEY = "iis.personnel.hrpms.synced";
 let _personnelMemoryCache = null;
+let _accountsMonitoringCache = null;
 let _personnelLoadRequest = null;
+let _accountsMonitoringRequest = null;
 
 /* ═══════════════════════════════════════════════════════════════════
    IIS SERVERS — local-storage persistence
@@ -1207,8 +1210,8 @@ function ServersTab() {
 ═══════════════════════════════════════════════════════════════════ */
 function PersonnelTab() {
   const { user } = useAuth();
-  const [data, setData] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState(() => _personnelMemoryCache || []);
+  const [loading, setLoading] = useState(!_personnelMemoryCache);
   const [syncing, setSyncing] = useState(false);
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState([]);
@@ -1221,19 +1224,42 @@ function PersonnelTab() {
   const canSyncHrpms = canEdit(user, "iis_personnel_sync");
 
   // IIS monitoring data for resigned employees (lazy-loaded)
-  const [monitoringRows, setMonitoringRows] = useState([]);
-  const [monitoringLoaded, setMonitoringLoaded] = useState(false);
+  const [monitoringRows, setMonitoringRows] = useState(() => _accountsMonitoringCache || []);
+  const [monitoringLoaded, setMonitoringLoaded] = useState(Boolean(_accountsMonitoringCache));
   const loadMonitoringData = useCallback(async () => {
     if (monitoringLoaded) return;
+    const cachedRows = _accountsMonitoringCache || await secureSessionStorage.getItem(ACCOUNTS_MONITORING_CACHE_KEY).catch(() => null);
+    if (Array.isArray(cachedRows)) {
+      _accountsMonitoringCache = cachedRows;
+      setMonitoringRows(cachedRows);
+      setMonitoringLoaded(true);
+      return;
+    }
     try {
-      const res = await monitoringApi.getAll();
-      setMonitoringRows(res.data?.rows || res.data || []);
+      if (!_accountsMonitoringRequest) {
+        _accountsMonitoringRequest = transactionApi.getMonitoringSummary().finally(() => {
+          _accountsMonitoringRequest = null;
+        });
+      }
+      const res = await _accountsMonitoringRequest;
+      const rows = res.data?.data || [];
+      _accountsMonitoringCache = rows;
+      setMonitoringRows(rows);
+      secureSessionStorage.setItem(ACCOUNTS_MONITORING_CACHE_KEY, rows).catch(() => {});
     } catch {
       // non-critical, silently ignore
     } finally {
       setMonitoringLoaded(true);
     }
   }, [monitoringLoaded]);
+
+  const clearMonitoringCache = useCallback(() => {
+    _accountsMonitoringCache = null;
+    _accountsMonitoringRequest = null;
+    secureSessionStorage.removeItem(ACCOUNTS_MONITORING_CACHE_KEY);
+    setMonitoringRows([]);
+    setMonitoringLoaded(false);
+  }, []);
 
   // Normalize name for fuzzy matching
   const normPName = (v = '') => String(v).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1336,6 +1362,25 @@ function PersonnelTab() {
   useEffect(() => {
     fetchData({ syncFirst: canSyncHrpms });
   }, [fetchData, canSyncHrpms]);
+
+  useEffect(() => {
+    const refreshPersonnel = () => {
+      _personnelMemoryCache = null;
+      _personnelLoadRequest = null;
+      secureSessionStorage.removeItem(PERSONNEL_CACHE_KEY);
+      fetchData({ forceRefresh: true });
+    };
+    const refreshIisSummary = () => clearMonitoringCache();
+
+    window.addEventListener("embr3:iis-personnel-changed", refreshPersonnel);
+    window.addEventListener("embr3:iis-transactions-changed", refreshIisSummary);
+    window.addEventListener("embr3:iis-monitoring-summary-changed", refreshIisSummary);
+    return () => {
+      window.removeEventListener("embr3:iis-personnel-changed", refreshPersonnel);
+      window.removeEventListener("embr3:iis-transactions-changed", refreshIisSummary);
+      window.removeEventListener("embr3:iis-monitoring-summary-changed", refreshIisSummary);
+    };
+  }, [clearMonitoringCache, fetchData]);
 
   const handleSync = useCallback(async () => {
     if (!canSyncHrpms) {

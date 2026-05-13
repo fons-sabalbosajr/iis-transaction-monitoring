@@ -1,5 +1,14 @@
 import express, { Router } from 'express';
-import { clearTransactions, getMonitoringSource, getTransactions, importTransactions, updateMonitoringSource } from '../controllers/iisTransactionController.js';
+import {
+ clearTransactions,
+ getMonitoringSource,
+ getReceiverGroups,
+ getTransactionMonitoringSummary,
+ getTransactions,
+ importTransactions,
+ matchReceiverToPersonnel,
+ updateMonitoringSource,
+} from '../controllers/iisTransactionController.js';
 import { protect } from '../middleware/authMiddleware.js';
 import { requireExcelMonitoringSource } from '../services/monitoringSourceService.js';
 
@@ -33,6 +42,9 @@ router.use(protect);
 
 router.get('/source-config', getMonitoringSource);
 router.put('/source-config', requireTransactionAccess('delete'), updateMonitoringSource);
+router.get('/monitoring-summary', getTransactionMonitoringSummary);
+router.get('/receiver-groups', getReceiverGroups);
+router.patch('/receiver-match', requireTransactionAccess('edit'), matchReceiverToPersonnel);
 router.get('/', blockGuestRawTransactions, getTransactions);
 router.post('/import', requireTransactionAccess('edit'), requireExcelMonitoringSource, express.json({ limit: '75mb' }), importTransactions);
 router.delete('/', requireTransactionAccess('delete'), clearTransactions);

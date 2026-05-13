@@ -40,8 +40,9 @@ import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "../context/useAuth.js";
 import ResignedEmployeesTable from "../components/ResignedEmployeesTable.jsx";
-import { getApiMessage, monitoringApi, personnelApi, transactionApi } from "../services/api.js";
+import { getApiMessage, personnelApi, transactionApi } from "../services/api.js";
 import { hasAccess } from "../utils/accessPolicy.js";
+import { secureSessionStorage } from "../utils/secureStorage.js";
 import {
   formatMonitoringDate,
   getLatestPendingEntry,
@@ -53,6 +54,29 @@ const { Text, Title } = Typography;
 let _monitoringCache = null;
 let _monitoringPersonnelCache = null;
 let _monitoringRequest = null;
+const MONITORING_CACHE_KEY = "embr3.iisMonitoring.rows.v1";
+
+const loadSessionMonitoringCache = async () => {
+  if (_monitoringCache) return _monitoringCache;
+  const cached = await secureSessionStorage.getItem(MONITORING_CACHE_KEY).catch(() => null);
+  if (!cached || !Array.isArray(cached.rows)) return null;
+  _monitoringCache = cached.rows;
+  _monitoringPersonnelCache = Array.isArray(cached.personnelRows) ? cached.personnelRows : [];
+  return _monitoringCache;
+};
+
+const saveSessionMonitoringCache = (rows, personnelRows) => {
+  _monitoringCache = rows;
+  _monitoringPersonnelCache = personnelRows;
+  secureSessionStorage.setItem(MONITORING_CACHE_KEY, { rows, personnelRows }).catch(() => {});
+};
+
+const clearSessionMonitoringCache = () => {
+  _monitoringCache = null;
+  _monitoringPersonnelCache = null;
+  _monitoringRequest = null;
+  secureSessionStorage.removeItem(MONITORING_CACHE_KEY);
+};
 
 const AVATAR_COLORS = [
   "#1677ff",
@@ -428,11 +452,25 @@ export default function TableManagerPage() {
 
   const loadData = useCallback(
     async (event) => {
+      const isDataChangeEvent = [
+        "embr3:iis-transactions-changed",
+        "embr3:iis-monitoring-summary-changed",
+        "embr3:iis-personnel-changed",
+      ].includes(event?.type);
       const eventRows = Array.isArray(event?.detail?.rows)
         ? event.detail.rows
         : null;
+      if (isDataChangeEvent) clearSessionMonitoringCache();
       if (!event && _monitoringCache) {
         setRows(_monitoringCache);
+        setPersonnelRows(_monitoringPersonnelCache || []);
+        setLoading(false);
+        return;
+      }
+
+      const cachedRows = !event ? await loadSessionMonitoringCache() : null;
+      if (cachedRows) {
+        setRows(cachedRows);
         setPersonnelRows(_monitoringPersonnelCache || []);
         setLoading(false);
         return;
@@ -448,7 +486,7 @@ export default function TableManagerPage() {
           _monitoringRequest = Promise.all([
             eventRows
               ? Promise.resolve({ data: { data: eventRows } })
-              : monitoringApi.getAll(),
+              : transactionApi.getMonitoringSummary(),
             personnelApi.getAll(),
           ]).finally(() => {
             _monitoringRequest = null;
@@ -460,13 +498,14 @@ export default function TableManagerPage() {
           personnelRes.data.data || [],
         );
         const personnel = personnelRes.data.data || [];
-        _monitoringCache = enriched;
-        _monitoringPersonnelCache = personnel;
+        saveSessionMonitoringCache(enriched, personnel);
         setRows(enriched);
         setPersonnelRows(personnel);
       } catch (error) {
-        if (_monitoringCache) {
-          setRows(_monitoringCache);
+        const cachedFallback = _monitoringCache || await loadSessionMonitoringCache();
+        if (cachedFallback) {
+          setRows(cachedFallback);
+          setPersonnelRows(_monitoringPersonnelCache || []);
           messageApi.warning("Showing cached IIS monitoring data while the server refresh is unavailable.");
         } else {
           messageApi.error(
@@ -510,9 +549,11 @@ export default function TableManagerPage() {
   }, [loadData]);
 
   useEffect(() => {
+    window.addEventListener("embr3:iis-transactions-changed", loadData);
     window.addEventListener("embr3:iis-monitoring-summary-changed", loadData);
     window.addEventListener("embr3:iis-personnel-changed", loadData);
     return () => {
+      window.removeEventListener("embr3:iis-transactions-changed", loadData);
       window.removeEventListener(
         "embr3:iis-monitoring-summary-changed",
         loadData,
@@ -598,24 +639,11 @@ export default function TableManagerPage() {
   );
 
   const stats = useMemo(() => {
-    // Exclude resigned employees (same approach as dashboard grand average)
-    const resignedEmbIds = new Set(
-      personnelRows.filter((p) => normalizeName(p.status) === 'resigned' && p.embId).map((p) => p.embId)
-    );
-    const resignedNames = new Set(
-      personnelRows.filter((p) => normalizeName(p.status) === 'resigned').map((p) => normalizeName(p.name))
-    );
-    const activeRows = rows.filter((row) => {
-      if (row.embId && resignedEmbIds.has(row.embId)) return false;
-      if (resignedNames.has(normalizeName(row.employeeName))) return false;
-      return true;
-    });
-    const totalPending = activeRows.reduce(
+    const totalPending = rows.reduce(
       (sum, row) => sum + toNumber(row.latestPendingCount),
       0,
     );
-    // Only average rows with a non-zero avg days value (matches dashboard logic)
-    const avgRows = activeRows.filter((row) => toNumber(row.averageDaysFromLastActed) > 0);
+    const avgRows = rows.filter((row) => toNumber(row.averageDaysFromLastActed) > 0);
     const avgDays = avgRows.length
       ? avgRows.reduce(
           (sum, row) => sum + toNumber(row.averageDaysFromLastActed),
@@ -623,13 +651,13 @@ export default function TableManagerPage() {
         ) / avgRows.length
       : 0;
     return {
-      personnel: activeRows.length,
+      personnel: rows.length,
       totalPending,
-      withPending: activeRows.filter((row) => toNumber(row.latestPendingCount) > 0)
+      withPending: rows.filter((row) => toNumber(row.latestPendingCount) > 0)
         .length,
       avgDays: Number(avgDays.toFixed(1)),
     };
-  }, [rows, personnelRows]);
+  }, [rows]);
 
   // Resigned employees enriched with their monitoring data
   const resignedEnrichedRows = useMemo(() => {
@@ -870,7 +898,7 @@ export default function TableManagerPage() {
           icon={<ReloadOutlined />}
           loading={loading}
           onClick={() => {
-            _monitoringCache = null;
+            clearSessionMonitoringCache();
             loadData({ detail: {} });
           }}
         >

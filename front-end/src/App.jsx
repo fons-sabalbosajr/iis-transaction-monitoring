@@ -8,6 +8,7 @@ import SkeletonPage from './components/SkeletonPage.jsx';
 import { hasAccess } from './utils/accessPolicy.js';
 
 const DashboardPage        = lazy(() => import('./pages/DashboardPage.jsx'));
+const PublicDashboardPage  = lazy(() => import('./pages/PublicDashboardPage.jsx'));
 const IISMonitoringPage    = lazy(() => import('./pages/TableManagerPage.jsx'));
 const IISAccountsPage      = lazy(() => import('./pages/IISAccountsPage.jsx'));
 const IISTransactionsPage  = lazy(() => import('./pages/IISTransactionsPage.jsx'));
@@ -45,6 +46,9 @@ export default function App() {
         <Route path="/signup" element={<GuestRoute><AuthPage mode="signup" /></GuestRoute>} />
         <Route path="/forgot-password" element={<GuestRoute><AuthPage mode="forgot" /></GuestRoute>} />
         <Route path="/reset-password" element={<GuestRoute><AuthPage mode="reset" /></GuestRoute>} />
+
+        {/* Public read-only dashboard */}
+        <Route path="/dashboard-public" element={<Suspense fallback={<SkeletonPage />}><PublicDashboardPage /></Suspense>} />
 
         {/* Protected layout — all app pages share the sidebar/header */}
         <Route

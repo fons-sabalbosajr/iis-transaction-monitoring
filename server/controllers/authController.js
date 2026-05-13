@@ -241,7 +241,7 @@ export const me = (req, res) => {
 
 export const updatePreferences = async (req, res, next) => {
   try {
-    const allowed = ['dashboardSettings', 'defaultTrendSection'];
+    const allowed = ['dashboardSettings', 'defaultTrendSection', 'themeSettings'];
     const updates = Object.fromEntries(
       Object.entries(req.body).filter(([key]) => allowed.includes(key))
     );

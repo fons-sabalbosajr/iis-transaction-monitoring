@@ -1,0 +1,352 @@
+# Hostinger KVM 2 VPS Deployment Guide
+
+This guide deploys the EMBR3 IIS Transaction Monitoring app on Ubuntu 24.04 using Nginx, PM2, Node.js, and MongoDB Atlas or another secured MongoDB endpoint.
+
+Server seen in the VPS terminal:
+
+- OS: Ubuntu 24.04 LTS
+- Public IPv4: `72.61.125.232`
+- App layout: Vite frontend + Express API
+
+Use a real domain with HTTPS for production. Cookies should only use `COOKIE_SECURE=true` after HTTPS is active.
+
+## 1. Basic Server Hardening
+
+SSH into the VPS as `root`, then update packages:
+
+```bash
+apt update
+apt upgrade -y
+reboot
+```
+
+After reconnecting, create a non-root deploy user:
+
+```bash
+adduser deploy
+usermod -aG sudo deploy
+```
+
+Add your SSH public key for the deploy user:
+
+```bash
+mkdir -p /home/deploy/.ssh
+nano /home/deploy/.ssh/authorized_keys
+chown -R deploy:deploy /home/deploy/.ssh
+chmod 700 /home/deploy/.ssh
+chmod 600 /home/deploy/.ssh/authorized_keys
+```
+
+Enable firewall rules:
+
+```bash
+ufw allow OpenSSH
+ufw allow 'Nginx Full'
+ufw enable
+ufw status
+```
+
+Recommended SSH hardening after confirming deploy-user login works:
+
+```bash
+nano /etc/ssh/sshd_config
+```
+
+Set or confirm:
+
+```text
+PermitRootLogin no
+PasswordAuthentication no
+PubkeyAuthentication yes
+```
+
+Restart SSH:
+
+```bash
+systemctl restart ssh
+```
+
+## 2. Install Runtime Packages
+
+Log in as `deploy`:
+
+```bash
+ssh deploy@72.61.125.232
+```
+
+Install Node.js LTS, Git, Nginx, and PM2:
+
+```bash
+sudo apt update
+sudo apt install -y git curl nginx
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+sudo npm install -g pm2
+node -v
+npm -v
+pm2 -v
+```
+
+If the server-side IIS browser automation is used, install Playwright dependencies after installing server packages:
+
+```bash
+cd /var/www/embr3-iis-monitoring/server
+npx playwright install --with-deps chromium
+```
+
+## 3. Clone The Repository
+
+```bash
+sudo mkdir -p /var/www
+sudo chown deploy:deploy /var/www
+cd /var/www
+git clone YOUR_GITHUB_REPO_URL embr3-iis-monitoring
+cd embr3-iis-monitoring
+```
+
+For private GitHub repositories, use a deploy key or GitHub fine-grained token. Do not paste long-lived personal tokens into shell history.
+
+## 4. Configure Environment Variables
+
+Create the server environment file:
+
+```bash
+cd /var/www/embr3-iis-monitoring/server
+nano .env
+```
+
+Use this template and replace placeholders:
+
+```env
+NODE_ENV=production
+MONGO_URI=mongodb+srv://USERNAME:PASSWORD@HOST/DATABASE?retryWrites=true&w=majority
+MONGO_URI_HRPMS=mongodb+srv://USERNAME:PASSWORD@HOST/HRPMS_DATABASE?retryWrites=true&w=majority
+PORT=5000
+HOST=127.0.0.1
+CLIENT_URL=https://YOUR_DOMAIN
+JWT_SECRET=REPLACE_WITH_64_PLUS_RANDOM_CHARS
+JWT_EXPIRES_IN=7d
+COOKIE_SECURE=true
+RESET_TOKEN_MINUTES=15
+EMAIL_HOST=your-email@gmail.com
+EMAIL_APP_PASSWORD=your-app-password
+EMAIL_FROM_NAME=EMBR3 IIS Monitoring System
+```
+
+Generate a strong JWT secret:
+
+```bash
+openssl rand -base64 64
+```
+
+Protect the `.env` file:
+
+```bash
+chmod 600 /var/www/embr3-iis-monitoring/server/.env
+```
+
+Create the frontend environment file:
+
+```bash
+cd /var/www/embr3-iis-monitoring/front-end
+nano .env.production
+```
+
+```env
+VITE_API_URL=https://YOUR_DOMAIN/api
+```
+
+If deploying temporarily by IP without HTTPS, use:
+
+```env
+VITE_API_URL=http://72.61.125.232/api
+```
+
+For IP-only HTTP testing, also set `COOKIE_SECURE=false` in `server/.env`. Switch it back to `true` once HTTPS is enabled.
+
+## 5. Install Dependencies And Build
+
+Install server dependencies:
+
+```bash
+cd /var/www/embr3-iis-monitoring/server
+npm install
+npm run check
+```
+
+Install frontend dependencies and build static files:
+
+```bash
+cd /var/www/embr3-iis-monitoring/front-end
+npm install
+npm run lint
+npm run build
+```
+
+## 6. Start The API With PM2
+
+```bash
+cd /var/www/embr3-iis-monitoring/server
+pm2 start server.js --name embr3-iis-api
+pm2 save
+pm2 startup systemd
+```
+
+Run the command printed by `pm2 startup systemd`, then verify:
+
+```bash
+pm2 status
+pm2 logs embr3-iis-api --lines 80
+curl http://127.0.0.1:5000/api/health
+```
+
+## 7. Configure Nginx
+
+Create an Nginx site:
+
+```bash
+sudo nano /etc/nginx/sites-available/embr3-iis-monitoring
+```
+
+For a domain:
+
+```nginx
+server {
+    listen 80;
+    server_name YOUR_DOMAIN www.YOUR_DOMAIN;
+
+    root /var/www/embr3-iis-monitoring/front-end/dist;
+    index index.html;
+
+    client_max_body_size 80m;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:5000/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+For IP-only temporary testing, use:
+
+```nginx
+server {
+    listen 80;
+    server_name 72.61.125.232;
+
+    root /var/www/embr3-iis-monitoring/front-end/dist;
+    index index.html;
+
+    client_max_body_size 80m;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:5000/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+Enable the site:
+
+```bash
+sudo ln -s /etc/nginx/sites-available/embr3-iis-monitoring /etc/nginx/sites-enabled/embr3-iis-monitoring
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+## 8. Enable HTTPS
+
+Point your domain DNS A record to `72.61.125.232`, then install Certbot:
+
+```bash
+sudo apt install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d YOUR_DOMAIN -d www.YOUR_DOMAIN
+```
+
+After HTTPS is active, confirm these values:
+
+```env
+CLIENT_URL=https://YOUR_DOMAIN
+COOKIE_SECURE=true
+```
+
+Then restart the API:
+
+```bash
+pm2 restart embr3-iis-api --update-env
+```
+
+## 9. Deploy Future GitHub Changes
+
+After pushing changes to GitHub:
+
+```bash
+ssh deploy@72.61.125.232
+cd /var/www/embr3-iis-monitoring
+git pull
+
+cd server
+npm install
+npm run check
+pm2 restart embr3-iis-api --update-env
+
+cd ../front-end
+npm install
+npm run lint
+npm run build
+
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+## 10. Health Checks
+
+API:
+
+```bash
+curl https://YOUR_DOMAIN/api/health
+pm2 status
+pm2 logs embr3-iis-api --lines 100
+```
+
+Nginx:
+
+```bash
+sudo systemctl status nginx
+sudo tail -n 100 /var/log/nginx/error.log
+```
+
+Application checks:
+
+- Login works.
+- Settings theme saves after logout/login.
+- Excel upload reports new, refreshed, and skipped rows.
+- Dashboard totals and average days update after an IIS extraction upload.
+- IIS Transaction Monitoring and IIS Accounts pages reload fresh data after upload.
+
+## 11. Security Notes
+
+- Do not commit `.env`, database URLs, email app passwords, or JWT secrets.
+- Use a non-root deploy user for normal operations.
+- Keep MongoDB network access restricted to trusted IPs when possible.
+- Keep `COOKIE_SECURE=true` in HTTPS production.
+- Keep `client_max_body_size 80m` aligned with the API upload limit.
+- Run `apt update && apt upgrade -y` regularly and reboot when Ubuntu requires it.
+- Use PM2 logs for app errors, not browser-exposed debug output.

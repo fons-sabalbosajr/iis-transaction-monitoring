@@ -2,6 +2,7 @@ import { CheckCircleOutlined, DatabaseOutlined, FileExcelOutlined, InboxOutlined
 import { Alert, Avatar, Button, Card, Checkbox, Col, Flex, Modal, Row, Select, Space, Table, Tabs, Tag, Tooltip, Typography, Upload, message } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getApiMessage, monitoringApi, personnelApi, transactionApi } from '../services/api.js';
+import { clearIisDataClientCaches } from '../utils/iisClientCache.js';
 import { parseMonitoringSummaryWorkbook } from '../utils/iisMonitoringSummary.js';
 import {
   attachEmployeeMatches,
@@ -124,12 +125,14 @@ export default function TransactionUploadModal({ open, onClose }) {
     setSavedCount(0);
     try {
       let inserted = 0;
+      let updated = 0;
       let skipped = 0;
       let total = 0;
       for (let index = 0; index < payloadRows.length; index += IMPORT_CHUNK_SIZE) {
         const chunk = payloadRows.slice(index, index + IMPORT_CHUNK_SIZE);
         const { data } = await transactionApi.importRows(chunk);
         inserted += data.inserted || 0;
+        updated += data.updated || 0;
         skipped += data.skipped || 0;
         total = data.total || total;
         const processed = Math.min(payloadRows.length, index + chunk.length);
@@ -138,8 +141,9 @@ export default function TransactionUploadModal({ open, onClose }) {
       }
       setProgress(100);
       setSavedCount(payloadRows.length);
-      setSummary((prev) => ({ ...prev, inserted, skipped, total }));
-      messageApi.success(`Saved ${inserted} new rows to MongoDB; ${skipped} duplicates skipped.`);
+      setSummary((prev) => ({ ...prev, inserted, updated, skipped, total }));
+      messageApi.success(`Saved ${inserted} new rows and refreshed ${updated} existing rows; ${skipped} unchanged/duplicate rows skipped.`);
+      clearIisDataClientCaches();
       window.dispatchEvent(new CustomEvent('embr3:iis-transactions-changed', { detail: { rows: null } }));
       setTimeout(() => reset(), 1800);
     } catch (error) {
@@ -160,6 +164,7 @@ export default function TransactionUploadModal({ open, onClose }) {
       const { data } = await monitoringApi.importRows(rows);
       setMonitoringStats({ imported: data.imported || rows.length, sourceFile: file.name });
       messageApi.success(`Saved ${data.imported || rows.length} monitoring summary rows to MongoDB.`);
+      clearIisDataClientCaches();
       window.dispatchEvent(new CustomEvent('embr3:iis-monitoring-summary-changed', { detail: { rows: data.data || null } }));
     } catch (error) {
       messageApi.error(getApiMessage(error, error?.message || 'Failed to save monitoring summary data.'));
@@ -342,7 +347,7 @@ export default function TransactionUploadModal({ open, onClose }) {
             { title: 'Parsed Rows', value: summary.parsed ?? 0, color: '#1677ff' },
             { title: 'Matched Receivers', value: summary.matchedReceivers ?? 0, color: '#10b981' },
             { title: 'Matched Senders', value: summary.matchedSenders ?? 0, color: '#7c3aed' },
-            { title: 'New / Dupes', value: `${summary.inserted ?? '—'} / ${summary.skipped ?? '—'}`, color: '#f59e0b' }
+            { title: 'New / Updated / Skipped', value: `${summary.inserted ?? '—'} / ${summary.updated ?? '—'} / ${summary.skipped ?? '—'}`, color: '#f59e0b' }
           ].map((item) => (
             <Col xs={12} md={6} key={item.title}>
               <Card size="small" style={{ textAlign: 'center' }}>
@@ -388,7 +393,7 @@ export default function TransactionUploadModal({ open, onClose }) {
           showIcon
           icon={<CheckCircleOutlined />}
           message="Upload complete"
-          description={`Saved ${summary?.inserted ?? 0} rows · ${summary?.skipped ?? 0} duplicates skipped`}
+          description={`Saved ${summary?.inserted ?? 0} new rows · refreshed ${summary?.updated ?? 0} rows · ${summary?.skipped ?? 0} unchanged/duplicate rows skipped`}
           action={null}
         />
       )}

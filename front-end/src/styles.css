@@ -1222,6 +1222,15 @@ body.theme-dark .capacity-summary strong {
   flex: 0 0 auto;
 }
 
+.dashboard-header-action-bar {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
+
+.dashboard-header-action-bar .ant-btn {
+  min-height: 32px;
+}
+
 .dashboard-filter-card {
   align-items: center;
   background: rgba(255, 255, 255, 0.72);
@@ -2726,9 +2735,75 @@ body.theme-dark .section-marquee-item strong {
   transition: background 0.25s;
 }
 
+.public-dashboard-shell {
+  background: #eef3f8;
+  min-height: 100vh;
+}
+
+.public-dashboard-header {
+  align-items: center;
+  background: rgba(255, 255, 255, 0.96);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  display: flex;
+  gap: 16px;
+  height: auto;
+  justify-content: space-between;
+  min-height: 68px;
+  padding: 10px clamp(16px, 3vw, 28px);
+  position: sticky;
+  top: 0;
+  z-index: 8;
+}
+
+.public-dashboard-header .brand-text strong {
+  color: #0f172a;
+}
+
+.public-dashboard-header .brand-text span {
+  color: #64748b;
+}
+
+.public-dashboard-header-actions {
+  justify-content: flex-end;
+}
+
+.public-dashboard-content {
+  padding: 18px clamp(12px, 2.5vw, 28px) 24px;
+}
+
+.public-dashboard-footer {
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+  text-align: center;
+}
+
 [data-theme="dark"] .page-content,
 body.theme-dark .page-content {
   background: #0d1117;
+}
+
+[data-theme="dark"] .public-dashboard-shell,
+body.theme-dark .public-dashboard-shell,
+[data-theme="dark"] .public-dashboard-content,
+body.theme-dark .public-dashboard-content {
+  background: #0d1117;
+}
+
+[data-theme="dark"] .public-dashboard-header,
+body.theme-dark .public-dashboard-header {
+  background: rgba(24, 25, 26, 0.96);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .public-dashboard-header .brand-text strong,
+body.theme-dark .public-dashboard-header .brand-text strong {
+  color: #e4e6eb;
+}
+
+[data-theme="dark"] .public-dashboard-header .brand-text span,
+body.theme-dark .public-dashboard-header .brand-text span {
+  color: #94a3b8;
 }
 
 .page-container {
@@ -2953,6 +3028,38 @@ body.theme-dark .upload-dragger-zone .ant-upload.ant-upload-drag {
 
 .transaction-filter-card .ant-card-body {
   overflow-x: auto;
+}
+
+.transaction-filter-grid {
+  align-items: center;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(260px, 1.8fr) minmax(150px, 0.8fr) minmax(140px, 0.7fr) minmax(340px, 1.25fr) auto auto;
+  min-width: 960px;
+}
+
+.transaction-filter-search,
+.transaction-filter-control,
+.transaction-date-range-filter,
+.transaction-match-filter,
+.transaction-filter-reset {
+  width: 100%;
+}
+
+.transaction-date-range-filter .ant-input-group-wrapper {
+  min-width: 0;
+}
+
+.transaction-date-range-filter .ant-input {
+  min-width: 126px;
+}
+
+.transaction-match-filter {
+  white-space: nowrap;
+}
+
+.transaction-filter-reset {
+  min-width: 92px;
 }
 
 .iis-transactions-table .ant-table,
@@ -3269,6 +3376,52 @@ body.theme-dark .iis-monitoring-table td.monitoring-latest-col {
   font-size: 11px;
 }
 
+.transaction-thread-modal .ant-modal-content {
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+}
+
+.transaction-modal-tabs {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.transaction-modal-tabs > .ant-tabs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.transaction-modal-tabs .ant-tabs-content-holder {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.transaction-modal-tabs .ant-tabs-content,
+.transaction-modal-tabs .ant-tabs-tabpane,
+.thread-chat-feed {
+  height: 100%;
+  min-height: 0;
+}
+
+.thread-chat-feed {
+  display: flex;
+}
+
+.thread-chat-collapse {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.transaction-modal-tabs .ant-table-wrapper {
+  height: 100%;
+}
+
 .transaction-modal-fields .ant-descriptions-item-label,
 .transaction-modal-fields .ant-descriptions-item-content {
   padding: 6px 8px !important;
@@ -3496,6 +3649,16 @@ body.theme-dark .transaction-remarks-text {
   .transaction-filter-card .ant-select,
   .transaction-filter-card .ant-segmented {
     width: 100% !important;
+  }
+
+  .transaction-filter-grid {
+    grid-template-columns: minmax(220px, 1fr);
+    min-width: 0;
+  }
+
+  .transaction-date-range-filter {
+    display: grid !important;
+    grid-template-columns: 1fr;
   }
 
   .transaction-thread-label {

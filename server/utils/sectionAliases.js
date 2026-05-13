@@ -37,6 +37,8 @@ export const SECTION_ACRONYM_MAP = {
   'Records Unit': 'RECORDS',
   'Finance Section': 'FAD',
   'Gender and Development Section': 'GAD',
+  'Gender and Development Sections': 'GAD',
+  'Gender and Development': 'GAD',
   'Office of the Regional Director': 'ORD',
   'Environmental Laboratory Unit': 'LABORATORY',
   'Commission On Audit': 'COA',

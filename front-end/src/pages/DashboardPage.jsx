@@ -6,14 +6,18 @@ import {
   CalculatorOutlined,
   CaretRightOutlined,
   DatabaseOutlined,
+  DownloadOutlined,
   ExpandAltOutlined,
   FieldTimeOutlined,
   FilterOutlined,
   LineChartOutlined,
+  MailOutlined,
   PauseOutlined,
+  QuestionCircleOutlined,
   ReloadOutlined,
   RiseOutlined,
   SafetyCertificateOutlined,
+  SendOutlined,
   StarOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
@@ -32,13 +36,14 @@ import {
   Table,
   Tag,
   Tooltip,
+  Tour,
   Typography,
   message,
 } from "antd";
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { dashboardApi, getApiMessage, monitoringApi, personnelApi } from "../services/api.js";
+import { dashboardApi, getApiMessage, transactionApi, personnelApi } from "../services/api.js";
 import { useAuth } from "../context/useAuth.js";
 import {
   DASHBOARD_SETTINGS_CHANGED_EVENT,
@@ -79,6 +84,12 @@ const DIVISIONS = [
     label: "Specialized Team",
     color: "#e11d48",
     icon: <StarOutlined />,
+  },
+  {
+    code: "OTHER",
+    label: "Other / Unassigned",
+    color: "#64748b",
+    icon: <DatabaseOutlined />,
   },
 ];
 
@@ -145,6 +156,12 @@ try {
   // fallback: empty map; acronym normalization is handled server-side
 }
 
+const SECTION_ACRONYM_FALLBACKS = {
+  "Gender and Development": "GAD",
+  "Gender and Development Section": "GAD",
+  "Gender and Development Sections": "GAD",
+};
+
 // Parse VITE_SECTION_DIVISION_MAP: maps section acronym → division code
 const _rawSectionDivMap = import.meta.env.VITE_SECTION_DIVISION_MAP || "{}";
 let SECTION_DIVISION_MAP = {};
@@ -184,7 +201,7 @@ const buildGroupedSectionOptions = (sections) => {
  */
 const normalizeSection = (name) => {
   const trimmed = String(name || "").trim();
-  return SECTION_ACRONYMS[trimmed] || trimmed;
+  return SECTION_ACRONYMS[trimmed] || SECTION_ACRONYM_FALLBACKS[trimmed] || trimmed;
 };
 
 const EMPTY_TRANSACTION_SUMMARY = {
@@ -364,7 +381,47 @@ const buildSectionSummary = (rows = []) => {
     .sort((left, right) => right.current - left.current);
 };
 
+const getTrendMonthKey = (point = {}) => {
+  const rawKey = String(point.key || "").trim();
+  const keyMatch = rawKey.match(/^(\d{4})-(\d{2})(?:-\d{2})?$/);
+  if (keyMatch) return `${keyMatch[1]}-${keyMatch[2]}`;
+
+  const time = safeDateTime(point.date || point.label || point.shortLabel);
+  if (!time) return rawKey.slice(0, 7);
+  return new Date(time).toISOString().slice(0, 7);
+};
+
+const formatTrendMonth = (monthKey) => {
+  const date = new Date(`${monthKey}-01T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return { label: monthKey, shortLabel: monthKey };
+  return {
+    label: date.toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" }),
+    shortLabel: date.toLocaleDateString(undefined, { month: "short", year: "numeric", timeZone: "UTC" }),
+  };
+};
+
+const mergeTrendByMonth = (trend = []) => {
+  const monthMap = new Map();
+  trend.forEach((point) => {
+    const key = getTrendMonthKey(point);
+    if (!key) return;
+
+    if (!monthMap.has(key)) {
+      monthMap.set(key, { key, ...formatTrendMonth(key), sections: {} });
+    }
+
+    const month = monthMap.get(key);
+    Object.entries(point.sections || {}).forEach(([section, count]) => {
+      const sectionLabel = sectionName(normalizeSection(section));
+      month.sections[sectionLabel] = (month.sections[sectionLabel] || 0) + toNumber(count);
+    });
+  });
+
+  return [...monthMap.values()].sort((left, right) => left.key.localeCompare(right.key));
+};
+
 const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
+  const monthlyPoints = mergeTrendByMonth(months);
   const sectionNames = new Map();
   const addSection = (section) => {
     const name = sectionName(section);
@@ -372,7 +429,7 @@ const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
     if (key && !sectionNames.has(key)) sectionNames.set(key, name);
   };
   sections.forEach((item) => addSection(item.section));
-  months.forEach((month) => {
+  monthlyPoints.forEach((month) => {
     Object.keys(month.sections || {}).forEach(addSection);
   });
 
@@ -386,7 +443,7 @@ const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
     color: CHART_COLORS[index % CHART_COLORS.length],
   }));
 
-  const points = months
+  const points = monthlyPoints
     .map((month) => ({
       key: month.key,
       label: month.label,
@@ -410,9 +467,64 @@ const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
   return { points, series };
 };
 
-let _dashboardCache = null;
-let _dashboardRequest = null;
+let _dashboardCache = {};
+let _dashboardRequest = {};
 const DASHBOARD_REFRESH_MS = 10000;
+const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v1";
+const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v1";
+
+const dashboardModeKey = (publicMode) => (publicMode ? "public" : "private");
+const dashboardCacheStorageKey = (publicMode) => (publicMode ? DASHBOARD_PUBLIC_CACHE_KEY : DASHBOARD_CACHE_KEY);
+
+const loadSessionDashboardCache = (publicMode = false) => {
+  const modeKey = dashboardModeKey(publicMode);
+  if (_dashboardCache[modeKey]) return _dashboardCache[modeKey];
+  try {
+    const stored = sessionStorage.getItem(dashboardCacheStorageKey(publicMode));
+    if (!stored) return null;
+    _dashboardCache[modeKey] = JSON.parse(stored);
+    return _dashboardCache[modeKey];
+  } catch {
+    return null;
+  }
+};
+
+const saveSessionDashboardCache = (data, publicMode = false) => {
+  const modeKey = dashboardModeKey(publicMode);
+  _dashboardCache[modeKey] = data;
+  try {
+    sessionStorage.setItem(dashboardCacheStorageKey(publicMode), JSON.stringify(data));
+  } catch {
+    // Cache persistence is best-effort only.
+  }
+};
+
+const getPublicVisitorId = () => {
+  const key = "embr3.dashboard.public.visitorId";
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing) return existing;
+    const generated = `visitor-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(key, generated);
+    return generated;
+  } catch {
+    return `visitor-${Date.now().toString(36)}`;
+  }
+};
+
+const escapeCsv = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+
+const downloadCsv = (rows, filename) => {
+  const headers = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const csv = [headers.join(","), ...rows.map((row) => headers.map((header) => escapeCsv(row[header])).join(","))].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+};
 
 function SectionCountChart({ data }) {
   if (!data.length)
@@ -765,7 +877,7 @@ function GeneralAvgDaysGauge({ value, count }) {
         </div>
       </div>
       <Text className="general-avg-gauge-desc">
-        Avg. time from filing to final action. Lower means faster processing.
+        Weighted avg. days from last acted across current IIS accounts. Lower means faster movement.
       </Text>
       <Text className="general-avg-gauge-count">
         From {formatNumber(count)} IIS account{count === 1 ? "" : "s"}
@@ -1195,10 +1307,11 @@ function TrendLineChart({ data }) {
   );
 }
 
-export default function DashboardPage() {
+export default function DashboardPage({ publicMode = false }) {
   const navigate = useNavigate();
   const { user } = useAuth();
   const dashboardRunRef = useRef(0);
+  const visitorIdRef = useRef(publicMode ? getPublicVisitorId() : "");
   const [dashboardSettings, setDashboardSettings] = useState(() =>
     loadDashboardSettings(),
   );
@@ -1223,18 +1336,20 @@ export default function DashboardPage() {
   }, []);
 
   const [messageApi, contextHolder] = message.useMessage();
+  const cachedDashboard = loadSessionDashboardCache(publicMode);
   const [dashboardData, setDashboardData] = useState(
     () =>
-      _dashboardCache || {
+      cachedDashboard || {
         monitoringRows: [],
         personnelRows: [],
         transactionSummary: EMPTY_TRANSACTION_SUMMARY,
       },
   );
-  const [loading, setLoading] = useState(!_dashboardCache);
+  const [loading, setLoading] = useState(!cachedDashboard);
   const [error, setError] = useState("");
   const [detail, setDetail] = useState(null);
   const [chartModal, setChartModal] = useState(null);
+  const [tourOpen, setTourOpen] = useState(false);
   const [filters, setFilters] = useState({
     division: "all",
     section: "all",
@@ -1248,9 +1363,10 @@ export default function DashboardPage() {
     async ({ forceRefresh = false, silent = false } = {}) => {
       const runId = dashboardRunRef.current + 1;
       dashboardRunRef.current = runId;
-      const hasCache = Boolean(_dashboardCache);
+      const modeKey = dashboardModeKey(publicMode);
+      const hasCache = !publicMode && Boolean(_dashboardCache[modeKey]);
       if (!forceRefresh && hasCache) {
-        setDashboardData(_dashboardCache);
+        setDashboardData(_dashboardCache[modeKey]);
         setLoading(false);
       } else if (!silent) {
         setLoading(true);
@@ -1258,18 +1374,40 @@ export default function DashboardPage() {
 
       setError("");
       try {
-        if (!_dashboardRequest || forceRefresh) {
-          _dashboardRequest = Promise.allSettled([
-            monitoringApi.getAll(),
-            dashboardApi.getAnalytics(),
-            personnelApi.getAll(),
-          ]).finally(() => {
-            _dashboardRequest = null;
-          });
+        if (!_dashboardRequest[modeKey] || forceRefresh) {
+          _dashboardRequest[modeKey] = publicMode
+            ? dashboardApi.getPublicData(visitorIdRef.current).finally(() => {
+                _dashboardRequest[modeKey] = null;
+              })
+            : Promise.allSettled([
+                transactionApi.getMonitoringSummary(),
+                dashboardApi.getAnalytics(),
+                personnelApi.getAll(),
+              ]).finally(() => {
+                _dashboardRequest[modeKey] = null;
+              });
+        }
+
+        if (publicMode) {
+          const publicResult = await _dashboardRequest[modeKey];
+          const publicData = publicResult.data.data || {};
+          const nextData = {
+            monitoringRows: publicData.monitoringRows || [],
+            personnelRows: [],
+            transactionSummary: {
+              ...EMPTY_TRANSACTION_SUMMARY,
+              ...(publicData.transactionSummary || {}),
+            },
+          };
+
+          if (runId !== dashboardRunRef.current) return;
+          saveSessionDashboardCache(nextData, publicMode);
+          setDashboardData(nextData);
+          return;
         }
 
         const [monitoringResult, transactionSummaryResult, personnelResult] =
-          await _dashboardRequest;
+          await _dashboardRequest[modeKey];
         if (
           monitoringResult.status === "rejected" &&
           transactionSummaryResult.status === "rejected" &&
@@ -1282,23 +1420,23 @@ export default function DashboardPage() {
           monitoringRows:
             monitoringResult.status === "fulfilled"
               ? monitoringResult.value.data.data || []
-              : _dashboardCache?.monitoringRows || [],
+              : _dashboardCache[modeKey]?.monitoringRows || [],
           personnelRows:
             personnelResult.status === "fulfilled"
               ? personnelResult.value.data.data || []
-              : _dashboardCache?.personnelRows || [],
+              : _dashboardCache[modeKey]?.personnelRows || [],
           transactionSummary:
             transactionSummaryResult.status === "fulfilled"
               ? {
                   ...EMPTY_TRANSACTION_SUMMARY,
                   ...(transactionSummaryResult.value.data || {}),
                 }
-              : _dashboardCache?.transactionSummary ||
+              : _dashboardCache[modeKey]?.transactionSummary ||
                 EMPTY_TRANSACTION_SUMMARY,
         };
 
         if (runId !== dashboardRunRef.current) return;
-        _dashboardCache = nextData;
+        saveSessionDashboardCache(nextData, publicMode);
         setDashboardData(nextData);
 
         if (
@@ -1312,8 +1450,8 @@ export default function DashboardPage() {
         }
       } catch (err) {
         const msg = getApiMessage(err, "Failed to load dashboard analytics.");
-        if (_dashboardCache) {
-          setDashboardData(_dashboardCache);
+        if (_dashboardCache[modeKey]) {
+          setDashboardData(_dashboardCache[modeKey]);
           if (!silent)
             messageApi.warning(
               "Showing cached dashboard analytics while the server refresh is unavailable.",
@@ -1325,7 +1463,7 @@ export default function DashboardPage() {
         if (!silent) setLoading(false);
       }
     },
-    [messageApi],
+    [messageApi, publicMode],
   );
 
   useEffect(() => {
@@ -1333,8 +1471,8 @@ export default function DashboardPage() {
   }, [loadDashboard]);
 
   useEffect(() => {
+    if (publicMode) return undefined;
     const refresh = () => {
-      _dashboardCache = null;
       loadDashboard({ forceRefresh: true, silent: true });
     };
     const refreshIfVisible = () => {
@@ -1357,38 +1495,25 @@ export default function DashboardPage() {
       window.removeEventListener("online", refreshIfVisible);
       document.removeEventListener("visibilitychange", refreshIfVisible);
     };
-  }, [loadDashboard]);
+  }, [loadDashboard, publicMode]);
 
   const analytics = useMemo(() => {
-    const resignedNames = new Set(
-      dashboardData.personnelRows
-        .filter((p) => normalizeName(p.status) === "resigned")
-        .map((p) => normalizeName(p.name)),
-    );
-    const resignedEmbIds = new Set(
-      dashboardData.personnelRows
-        .filter((p) => normalizeName(p.status) === "resigned" && p.embId)
-        .map((p) => p.embId),
-    );
-    const isResigned = (row) =>
-      (row.embId && resignedEmbIds.has(row.embId)) ||
-      resignedNames.has(normalizeName(row.employeeName));
-
     const allMonitoringDetails = dashboardData.monitoringRows
-      .filter((row) => !isResigned(row))
       .map((row) => {
       const history = getPastHistory(row);
       const latest = history[history.length - 1] || null;
       const previous = history[history.length - 2] || null;
+      const current = toNumber(latest?.count ?? row.latestPendingCount);
       return {
         key: row.summaryKey || row._id || row.employeeName,
         employeeName: row.employeeName || "Unassigned employee",
         division: row.division || "Unassigned",
         divisionCode: divisionCode(row.division),
         section: sectionName(normalizeSection(row.section)),
-        current: toNumber(latest?.count ?? row.latestPendingCount),
+        current,
         previous: toNumber(previous?.count),
         averageDays: toNumber(row.averageDaysFromLastActed),
+        averageWeight: current,
         latestDate: latest?.date || row.latestPendingDate,
         history,
       };
@@ -1449,24 +1574,33 @@ export default function DashboardPage() {
         avgMap.set(row.section, {
           section: row.section,
           total: 0,
+          accounts: 0,
           employees: 0,
         });
       const entry = avgMap.get(row.section);
-      entry.total += row.averageDays;
+      const weight = Math.max(0, row.averageWeight || row.current || 0);
+      entry.total += row.averageDays * weight;
+      entry.accounts += weight;
       entry.employees += 1;
     });
     const averageDays = [...avgMap.values()]
       .map((item) => ({
         ...item,
-        average: item.employees ? item.total / item.employees : 0,
+        average: item.accounts ? item.total / item.accounts : 0,
       }))
       .sort((left, right) => right.average - left.average);
     const grandAverageRows = allMonitoringDetails.filter(
-      (row) => row.averageDays > 0,
+      (row) => row.averageWeight > 0,
     );
-    const grandAverageDays = grandAverageRows.length
-      ? grandAverageRows.reduce((sum, row) => sum + row.averageDays, 0) /
-        grandAverageRows.length
+    const grandAverageCount = grandAverageRows.reduce(
+      (sum, row) => sum + row.averageWeight,
+      0,
+    );
+    const grandAverageDays = grandAverageCount
+      ? grandAverageRows.reduce(
+        (sum, row) => sum + (row.averageDays * row.averageWeight),
+        0,
+      ) / grandAverageCount
       : 0;
 
     const transactionSections = normalizedTransactionSections
@@ -1518,7 +1652,7 @@ export default function DashboardPage() {
       divisionTiles,
       averageDays,
       grandAverageDays,
-      grandAverageCount: grandAverageRows.length,
+      grandAverageCount,
       filterOptions: { sections: sectionOptions },
       trend,
       monthlySectionTrend,
@@ -1608,11 +1742,139 @@ export default function DashboardPage() {
     "#c2410c",
   ];
 
+  const logDashboardAction = useCallback((action, details, meta = {}) => {
+    const payload = publicMode
+      ? { action: `dashboard.public.${action}`, details, visitorId: visitorIdRef.current, meta }
+      : { action: `dashboard.${action}`, details, meta };
+    const request = publicMode ? dashboardApi.logPublicAction(payload) : dashboardApi.logAction(payload);
+    request.catch(() => {});
+  }, [publicMode]);
+
+  const buildDashboardCsvRows = () => [
+    {
+      category: "Summary",
+      item: "Total IIS Transactions",
+      value: analytics.totalTransactions,
+      previous: analytics.previousTotalTransactions,
+      latest: formatDate(analytics.latestTime || analytics.latestCountDate),
+    },
+    {
+      category: "Summary",
+      item: "Grand Avg. Days Acted Upon",
+      value: analytics.grandAverageDays.toFixed(2),
+      previous: "",
+      latest: formatDate(analytics.latestCountDate),
+    },
+    ...analytics.divisionTiles.map((tile) => ({
+      category: "Division Pending IIS",
+      item: tile.label,
+      value: tile.current,
+      previous: tile.previous,
+      latest: formatDate(analytics.latestCountDate),
+    })),
+    ...analytics.transactionSections.map((row) => ({
+      category: "Transactions by Section",
+      item: row.section,
+      value: row.count,
+      previous: "",
+      latest: formatDate(row.latest),
+    })),
+    ...analytics.averageDays.map((row) => ({
+      category: "Average Days by Section",
+      item: row.section,
+      value: row.average.toFixed(2),
+      previous: "",
+      latest: formatDate(analytics.latestCountDate),
+    })),
+    ...analytics.trend.map((row) => ({
+      category: "Monthly Trend",
+      item: row.label,
+      value: row.count,
+      previous: row.cumulative,
+      latest: row.key,
+    })),
+  ];
+
+  const handleExportCsv = () => {
+    const rows = buildDashboardCsvRows();
+    if (!rows.length) {
+      messageApi.warning("No dashboard data is available for export yet.");
+      return;
+    }
+    downloadCsv(rows, `iis-dashboard-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`);
+    logDashboardAction("export_csv", publicMode ? "Public dashboard CSV exported" : "Dashboard CSV exported", { rowCount: rows.length });
+    messageApi.success("Dashboard CSV exported.");
+  };
+
+  const handleShareEmail = () => {
+    const publicUrl = `${window.location.origin}/dashboard-public`;
+    const subject = encodeURIComponent("EMBR3 IIS Monitoring Dashboard");
+    const body = encodeURIComponent(`Please review the public IIS monitoring dashboard: ${publicUrl}`);
+    logDashboardAction("share_email", publicMode ? "Public dashboard email share opened" : "Dashboard email share opened", { targetUrl: publicUrl });
+    window.location.href = `mailto:?subject=${subject}&body=${body}`;
+  };
+
+  const handleRequestAccess = () => {
+    logDashboardAction("request_access", "Public dashboard access request started");
+    navigate("/signup");
+  };
+
+  const openDashboardTour = useCallback(() => {
+    logDashboardAction("tour_start", publicMode ? "Public dashboard tour started" : "Dashboard tour started");
+    setTourOpen(true);
+  }, [logDashboardAction, publicMode]);
+
+  useEffect(() => {
+    if (!publicMode || loading) return;
+    try {
+      const key = "embr3.dashboard.public.tourSeen";
+      if (localStorage.getItem(key)) return;
+      localStorage.setItem(key, "1");
+      window.setTimeout(() => openDashboardTour(), 350);
+    } catch {
+      window.setTimeout(() => setTourOpen(true), 350);
+    }
+  }, [loading, openDashboardTour, publicMode]);
+
+  const tourSteps = [
+    {
+      title: "Dashboard Snapshot",
+      description: "The latest public IIS monitoring totals and update date are shown here.",
+      target: () => document.querySelector('[data-dashboard-tour="header"]'),
+    },
+    {
+      title: "Filters",
+      description: "Narrow the public dashboard by division, section, or pending level.",
+      target: () => document.querySelector('[data-dashboard-tour="filters"]'),
+    },
+    {
+      title: "KPI Cards",
+      description: "Open each card to inspect the summarized section details behind the number.",
+      target: () => document.querySelector('[data-dashboard-tour="kpis"]'),
+    },
+    {
+      title: "Charts",
+      description: "Use the chart expand buttons to view larger tables and trend details.",
+      target: () => document.querySelector('[data-dashboard-tour="charts"]'),
+    },
+    {
+      title: "Share and Export",
+      description: "Share the public link by email or export the current dashboard dataset as CSV.",
+      target: () => document.querySelector('[data-dashboard-tour="actions"]'),
+    },
+    publicMode && {
+      title: "Request Access",
+      description: "Send an access request when you need the secured workspace and full IIS tools.",
+      target: () => document.querySelector('[data-dashboard-tour="request"]'),
+    },
+  ].filter(Boolean);
+
   return (
     <>
       {contextHolder}
       <div className="dashboard-onepage">
         <motion.div
+          data-dashboard-tour="header"
           className="dashboard-title-card"
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -1627,7 +1889,7 @@ export default function DashboardPage() {
               As of {formatDate(analytics.latestCountDate)}
             </Text>
           </div>
-          <div className="dashboard-filter-card">
+          <div className="dashboard-filter-card" data-dashboard-tour="filters">
             <Space size={6}>
               <FilterOutlined />
               <Text strong>Filters</Text>
@@ -1665,13 +1927,40 @@ export default function DashboardPage() {
               options={RISK_OPTIONS}
             />
           </div>
-          <Button
-            icon={<ReloadOutlined />}
-            loading={loading}
-            onClick={() => loadDashboard({ forceRefresh: true })}
-          >
-            Refresh
-          </Button>
+          <Space size={6} wrap className="dashboard-header-action-bar" data-dashboard-tour="actions">
+            {publicMode && (
+              <Button
+                data-dashboard-tour="request"
+                type="primary"
+                icon={<SendOutlined />}
+                onClick={handleRequestAccess}
+              >
+                Send Request
+              </Button>
+            )}
+            <Tooltip title="Start dashboard tour">
+              <Button icon={<QuestionCircleOutlined />} onClick={openDashboardTour}>
+                Tour
+              </Button>
+            </Tooltip>
+            <Tooltip title="Share public dashboard link via email">
+              <Button icon={<MailOutlined />} onClick={handleShareEmail}>
+                Share
+              </Button>
+            </Tooltip>
+            <Tooltip title="Export dashboard data as CSV">
+              <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
+                Export
+              </Button>
+            </Tooltip>
+            <Button
+              icon={<ReloadOutlined />}
+              loading={loading}
+              onClick={() => loadDashboard({ forceRefresh: true })}
+            >
+              Refresh
+            </Button>
+          </Space>
         </motion.div>
 
         {error && (
@@ -1683,7 +1972,7 @@ export default function DashboardPage() {
           />
         )}
 
-        <div className="dashboard-tile-grid dashboard-tile-grid-compact">
+        <div className="dashboard-tile-grid dashboard-tile-grid-compact" data-dashboard-tour="kpis">
           <motion.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -1780,7 +2069,7 @@ export default function DashboardPage() {
           ))}
         </div>
 
-        <div className="dashboard-analysis-grid">
+        <div className="dashboard-analysis-grid" data-dashboard-tour="charts">
           <Card
             className="dashboard-card dashboard-chart-card compact-chart-card dashboard-latest-section-card"
             title={
@@ -1909,14 +2198,18 @@ export default function DashboardPage() {
               </Space>
             }
             extra={
-              <Button
-                size="small"
-                type="link"
-                style={{ fontSize: 11, padding: 0 }}
-                onClick={() => navigate("/iis-monitoring")}
-              >
-                See More →
-              </Button>
+              publicMode ? (
+                <Tag color="blue" style={{ margin: 0 }}>Public Summary</Tag>
+              ) : (
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ fontSize: 11, padding: 0 }}
+                  onClick={() => navigate("/iis-monitoring")}
+                >
+                  See More →
+                </Button>
+              )
             }
           >
             {loading && !analytics.monitoringDetails.length ? (
@@ -2177,9 +2470,9 @@ export default function DashboardPage() {
                   render: (_, row) => `${row.average.toFixed(2)}d`,
                 },
                 {
-                  title: "Employees",
-                  dataIndex: "employees",
-                  key: "employees",
+                  title: "IIS Accounts",
+                  dataIndex: "accounts",
+                  key: "accounts",
                   align: "right",
                   render: formatNumber,
                 },
@@ -2290,6 +2583,12 @@ export default function DashboardPage() {
           </div>
         )}
       </Modal>
+
+      <Tour
+        open={tourOpen}
+        onClose={() => setTourOpen(false)}
+        steps={tourSteps}
+      />
     </>
   );
 }

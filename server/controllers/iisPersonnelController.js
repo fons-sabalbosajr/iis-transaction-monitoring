@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import IISPersonnel from '../models/IISPersonnel.js';
 import SystemConfig from '../models/SystemConfig.js';
+import { invalidateIisDataCache } from '../services/iisDataCacheService.js';
 
 const HRPMS_CONFIG_KEY = 'hrpms_db';
 
@@ -145,6 +146,7 @@ export const createPersonnel = async (req, res, next) => {
   try {
     const { name, employeeType, division, section, status, hrpmsId, hrpmsData } = req.body;
     const doc = await IISPersonnel.create({ name, employeeType, division, section, status, hrpmsId, hrpmsData });
+    invalidateIisDataCache();
     res.status(201).json({ data: doc });
   } catch (err) { next(err); }
 };
@@ -158,6 +160,7 @@ export const updatePersonnel = async (req, res, next) => {
       { new: true, runValidators: true }
     );
     if (!doc) return res.status(404).json({ message: 'Personnel record not found' });
+    invalidateIisDataCache();
     res.json({ data: doc });
   } catch (err) { next(err); }
 };
@@ -165,6 +168,7 @@ export const updatePersonnel = async (req, res, next) => {
 export const deletePersonnel = async (req, res, next) => {
   try {
     await IISPersonnel.findByIdAndDelete(req.params.id);
+    invalidateIisDataCache();
     res.json({ message: 'Deleted' });
   } catch (err) { next(err); }
 };
@@ -185,6 +189,7 @@ export const importPersonnel = async (req, res, next) => {
       docs.push(doc);
     }
 
+  invalidateIisDataCache();
     res.json({ inserted: docs.length, data: docs });
   } catch (err) { next(err); }
 };
@@ -346,6 +351,7 @@ export const syncFromHRPMS = async (req, res, next) => {
       }
     }
 
+  invalidateIisDataCache();
     res.json({ synced, updated: skipped, total: rows.length });
   } catch (err) {
     if (conn) await conn.close().catch(() => {});

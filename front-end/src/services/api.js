@@ -24,7 +24,10 @@ export const authApi = {
 };
 
 export const dashboardApi = {
-  getAnalytics: () => api.get('/dashboard/analytics')
+  getAnalytics: () => api.get('/dashboard/analytics'),
+  getPublicData: (visitorId) => api.get('/dashboard/public', { headers: visitorId ? { 'x-public-visitor-id': visitorId } : undefined }),
+  logAction: (payload) => api.post('/dashboard/activity', payload),
+  logPublicAction: (payload) => api.post('/dashboard/public/log', payload)
 };
 
 export const adminApi = {
@@ -79,11 +82,14 @@ export const personnelApi = {
 };
 
 export const transactionApi = {
-  getAll:      (params) => api.get('/iis-transactions', { params }),
-  getSourceConfig: () => api.get('/iis-transactions/source-config'),
-  saveSourceConfig: (mode) => api.put('/iis-transactions/source-config', { mode }),
-  importRows:  (rows, config = {}) => api.post('/iis-transactions/import', { rows }, config),
-  clear:       ()       => api.delete('/iis-transactions')
+  getAll:                  (params) => api.get('/iis-transactions', { params }),
+  getReceiverGroups:       ()       => api.get('/iis-transactions/receiver-groups'),
+  getMonitoringSummary:    ()       => api.get('/iis-transactions/monitoring-summary'),
+  matchReceiver:           (payload) => api.patch('/iis-transactions/receiver-match', payload),
+  getSourceConfig:         ()       => api.get('/iis-transactions/source-config'),
+  saveSourceConfig:        (mode)   => api.put('/iis-transactions/source-config', { mode }),
+  importRows:              (rows, config = {}) => api.post('/iis-transactions/import', { rows }, config),
+  clear:                   ()       => api.delete('/iis-transactions')
 };
 
 export const monitoringApi = {
