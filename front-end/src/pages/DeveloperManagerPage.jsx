@@ -30,6 +30,7 @@ import {
   Checkbox,
   Col,
   Collapse,
+  DatePicker,
   Descriptions,
   Divider,
   Flex,
@@ -78,41 +79,74 @@ const initials = (name = "") =>
     .toUpperCase() || "U";
 
 const normalizePreviewKey = (value = "") =>
-  String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
+  String(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
 
 const pickPreviewValue = (row = {}, index, aliases = []) => {
   const direct = row[`Column ${index + 1}`] ?? row[String(index)] ?? row[index];
-  if (direct !== undefined && direct !== null && direct !== "") return String(direct).trim();
+  if (direct !== undefined && direct !== null && direct !== "")
+    return String(direct).trim();
 
-  const entries = Object.entries(row).map(([key, value]) => [normalizePreviewKey(key), value]);
+  const entries = Object.entries(row).map(([key, value]) => [
+    normalizePreviewKey(key),
+    value,
+  ]);
   const normalizedAliases = aliases.map(normalizePreviewKey);
   const match = entries.find(([key]) =>
     normalizedAliases.some((alias) => key === alias || key.includes(alias)),
   );
-  if (match?.[1] !== undefined && match[1] !== null) return String(match[1]).trim();
+  if (match?.[1] !== undefined && match[1] !== null)
+    return String(match[1]).trim();
 
   const fallback = Object.values(row)[index];
-  return fallback === undefined || fallback === null ? "" : String(fallback).trim();
+  return fallback === undefined || fallback === null
+    ? ""
+    : String(fallback).trim();
 };
 
-const mapIisPreviewRows = (rows = []) => rows.map((row, index) => ({
-  _id: `live-iis-${index}`,
-  iisNo: pickPreviewValue(row, 0, ["iis no", "iis no.", "iis number", "transaction no"]),
-  companyDetails: pickPreviewValue(row, 1, ["company", "company details", "company name"]),
-  transactionDetails: pickPreviewValue(row, 2, ["transaction", "transaction details", "subject"]),
-  sender: pickPreviewValue(row, 3, ["sender", "from", "name of sender"]),
-  receiver: pickPreviewValue(row, 4, ["receiver", "to", "name of receiver"]),
-  startDate: pickPreviewValue(row, 5, ["start date", "date started", "started"]),
-  workingDaysProcessed: pickPreviewValue(row, 6, ["working days", "total no of working days processed"]),
-  dateLastActed: pickPreviewValue(row, 7, ["date last acted", "last acted"]),
-  daysFromLastActed: pickPreviewValue(row, 8, ["days from last acted", "no of days from last acted"]),
-  action: pickPreviewValue(row, 9, ["action", "action taken"]),
-  remarks: pickPreviewValue(row, 10, ["remarks", "notes"]),
-  rawColumns: Object.values(row).map((value) => String(value ?? "")),
-  firstSeenAt: null,
-  lastSyncedAt: null,
-  source: "live-preview",
-}));
+const mapIisPreviewRows = (rows = []) =>
+  rows.map((row, index) => ({
+    _id: `live-iis-${index}`,
+    iisNo: pickPreviewValue(row, 0, [
+      "iis no",
+      "iis no.",
+      "iis number",
+      "transaction no",
+    ]),
+    companyDetails: pickPreviewValue(row, 1, [
+      "company",
+      "company details",
+      "company name",
+    ]),
+    transactionDetails: pickPreviewValue(row, 2, [
+      "transaction",
+      "transaction details",
+      "subject",
+    ]),
+    sender: pickPreviewValue(row, 3, ["sender", "from", "name of sender"]),
+    receiver: pickPreviewValue(row, 4, ["receiver", "to", "name of receiver"]),
+    startDate: pickPreviewValue(row, 5, [
+      "start date",
+      "date started",
+      "started",
+    ]),
+    workingDaysProcessed: pickPreviewValue(row, 6, [
+      "working days",
+      "total no of working days processed",
+    ]),
+    dateLastActed: pickPreviewValue(row, 7, ["date last acted", "last acted"]),
+    daysFromLastActed: pickPreviewValue(row, 8, [
+      "days from last acted",
+      "no of days from last acted",
+    ]),
+    action: pickPreviewValue(row, 9, ["action", "action taken"]),
+    remarks: pickPreviewValue(row, 10, ["remarks", "notes"]),
+    rawColumns: Object.values(row).map((value) => String(value ?? "")),
+    firstSeenAt: null,
+    lastSyncedAt: null,
+    source: "live-preview",
+  }));
 
 // ── App Status ───────────────────────────────────────────────────
 function AppStatusTab() {
@@ -1661,12 +1695,20 @@ function IisLinkLoaderTab() {
   const handleLoadAll = async () => {
     const sid = sessionIdRef.current || result?.target?.sessionId;
     if (!sid) {
-      Swal.fire("No session", 'Run "Load Listing" first to authenticate.', "warning");
+      Swal.fire(
+        "No session",
+        'Run "Load Listing" first to authenticate.',
+        "warning",
+      );
       return;
     }
     setLoadingAll(true);
     try {
-      const { data } = await adminApi.fetchIisLivePage({ sessionId: sid, start: 0, pageSize: livePageSize });
+      const { data } = await adminApi.fetchIisLivePage({
+        sessionId: sid,
+        start: 0,
+        pageSize: livePageSize,
+      });
       if (!data.ok) {
         Swal.fire("Error", data.message || "Failed to load records.", "error");
         return;
@@ -1695,7 +1737,11 @@ function IisLinkLoaderTab() {
     const start = (page - 1) * pageSize;
     setLoadingAll(true);
     try {
-      const { data } = await adminApi.fetchIisLivePage({ sessionId: sid, start, pageSize });
+      const { data } = await adminApi.fetchIisLivePage({
+        sessionId: sid,
+        start,
+        pageSize,
+      });
       if (!data.ok) return;
       const mappedRows = mapIisPreviewRows(data.rows || []);
       setLivePreview((prev) => ({
@@ -1849,14 +1895,24 @@ function IisLinkLoaderTab() {
         loadStats();
       }
       Swal.fire({
-        icon: data.removed > 0 ? 'success' : 'info',
-        title: data.removed > 0 ? `Removed ${data.removed} duplicate${data.removed === 1 ? '' : 's'}` : 'No duplicates found',
-        text: data.removed > 0 ? 'Duplicate backup records have been removed.' : 'All backup records are already unique.',
+        icon: data.removed > 0 ? "success" : "info",
+        title:
+          data.removed > 0
+            ? `Removed ${data.removed} duplicate${data.removed === 1 ? "" : "s"}`
+            : "No duplicates found",
+        text:
+          data.removed > 0
+            ? "Duplicate backup records have been removed."
+            : "All backup records are already unique.",
         timer: 3000,
         showConfirmButton: false,
       });
     } catch {
-      Swal.fire({ icon: 'error', title: 'Error', text: 'Failed to deduplicate records.' });
+      Swal.fire({
+        icon: "error",
+        title: "Error",
+        text: "Failed to deduplicate records.",
+      });
     } finally {
       setDeduping(false);
     }
@@ -2002,7 +2058,7 @@ function IisLinkLoaderTab() {
       dataIndex: "dateLastActed",
       key: "dateLastActed",
       sorter: true,
-      width: 120,
+      width: 100,
       render: (v) => <Text style={FS}>{v || "-"}</Text>,
     },
     {
@@ -2010,7 +2066,7 @@ function IisLinkLoaderTab() {
       dataIndex: "daysFromLastActed",
       key: "daysFromLastActed",
       sorter: true,
-      width: 70,
+      width: 50,
       align: "center",
       render: (v) => {
         const n = parseInt(v, 10);
@@ -2077,7 +2133,9 @@ function IisLinkLoaderTab() {
   const autoSyncIntervalMin = Math.round(
     (autoSync.intervalMs || 1_800_000) / 60_000,
   );
-  const showingLivePreview = recordView === "live" && (livePreview.rows.length > 0 || livePreview.total > 0);
+  const showingLivePreview =
+    recordView === "live" &&
+    (livePreview.rows.length > 0 || livePreview.total > 0);
   const displayedRecords = showingLivePreview ? livePreview.rows : records;
   const displayedTotal = showingLivePreview ? livePreview.total : recTotal;
   const liveTotal = livePreview.total || livePreview.rows.length;
@@ -2515,13 +2573,28 @@ function IisLinkLoaderTab() {
           <Text style={{ fontSize: 12 }}>
             {showingLivePreview ? (
               <>
-                {livePreview.isAll ? "Live IIS Records (Jan 2026+)" : "Live IIS Preview"} —{" "}
-                <strong>{displayedTotal.toLocaleString()}</strong>
-                {livePreview.isAll && livePreview.totalOnIis > 0
-                  ? <> matched of <strong>{livePreview.totalOnIis.toLocaleString()}</strong> on IIS</>
-                  : liveTotal > displayedTotal
-                  ? <> shown of <strong>{liveTotal.toLocaleString()}</strong> on IIS</>
-                  : " shown"}
+                {livePreview.isAll
+                  ? "Live IIS Records (Jan 2026+)"
+                  : "Live IIS Preview"}{" "}
+                — <strong>{displayedTotal.toLocaleString()}</strong>
+                {livePreview.isAll && livePreview.totalOnIis > 0 ? (
+                  <>
+                    {" "}
+                    matched of{" "}
+                    <strong>
+                      {livePreview.totalOnIis.toLocaleString()}
+                    </strong>{" "}
+                    on IIS
+                  </>
+                ) : liveTotal > displayedTotal ? (
+                  <>
+                    {" "}
+                    shown of <strong>{liveTotal.toLocaleString()}</strong> on
+                    IIS
+                  </>
+                ) : (
+                  " shown"
+                )}
               </>
             ) : (
               <>
@@ -2535,7 +2608,13 @@ function IisLinkLoaderTab() {
           <Space>
             {showingLivePreview ? (
               <Space>
-                <Tooltip title={!hasSession ? 'Run "Load Listing" first' : 'Save all loaded records to MongoDB'}>
+                <Tooltip
+                  title={
+                    !hasSession
+                      ? 'Run "Load Listing" first'
+                      : "Save all loaded records to MongoDB"
+                  }
+                >
                   <Button
                     size="small"
                     type="primary"
@@ -2587,41 +2666,45 @@ function IisLinkLoaderTab() {
         <Table
           className="iis-link-loader-table"
           size="small"
-          loading={showingLivePreview ? (loading || loadingAll) : recLoading}
+          loading={showingLivePreview ? loading || loadingAll : recLoading}
           dataSource={displayedRecords}
           columns={recordColumns}
           rowKey={(record) => record._id || record.iisNo}
           scroll={{ x: 1400 }}
-          onChange={showingLivePreview
-            ? async (pagination) => {
-                const newPage = pagination.current;
-                const newPageSize = pagination.pageSize;
-                setLivePage(newPage);
-                setLivePageSize(newPageSize);
-                await loadLivePage(newPage, newPageSize);
-              }
-            : handleTableChange}
-          pagination={showingLivePreview
-            ? {
-                current: livePage,
-                pageSize: livePageSize,
-                total: livePreview.total,
-                showSizeChanger: true,
-                pageSizeOptions: ["10", "25", "50", "100"],
-                showTotal: (t, range) =>
-                  `${range[0]}\u2013${range[1]} of ${t.toLocaleString()} on IIS`,
-                size: "small",
-              }
-            : {
-                current: recPage,
-                pageSize: recPageSize,
-                total: recTotal,
-                showSizeChanger: true,
-                pageSizeOptions: ["10", "25", "50", "100"],
-                showTotal: (t, range) =>
-                  `${range[0]}–${range[1]} of ${t.toLocaleString()}`,
-                size: "small",
-              }}
+          onChange={
+            showingLivePreview
+              ? async (pagination) => {
+                  const newPage = pagination.current;
+                  const newPageSize = pagination.pageSize;
+                  setLivePage(newPage);
+                  setLivePageSize(newPageSize);
+                  await loadLivePage(newPage, newPageSize);
+                }
+              : handleTableChange
+          }
+          pagination={
+            showingLivePreview
+              ? {
+                  current: livePage,
+                  pageSize: livePageSize,
+                  total: livePreview.total,
+                  showSizeChanger: true,
+                  pageSizeOptions: ["10", "25", "50", "100"],
+                  showTotal: (t, range) =>
+                    `${range[0]}\u2013${range[1]} of ${t.toLocaleString()} on IIS`,
+                  size: "small",
+                }
+              : {
+                  current: recPage,
+                  pageSize: recPageSize,
+                  total: recTotal,
+                  showSizeChanger: true,
+                  pageSizeOptions: ["10", "25", "50", "100"],
+                  showTotal: (t, range) =>
+                    `${range[0]}–${range[1]} of ${t.toLocaleString()}`,
+                  size: "small",
+                }
+          }
           locale={{
             emptyText: showingLivePreview
               ? 'No live IIS preview rows loaded yet — click "Load Listing".'
@@ -2801,6 +2884,575 @@ function LocalStorageTab() {
   );
 }
 
+const RAW_DATA_FIELDS = [
+  "transactionNo",
+  "companyEmbId",
+  "companyName",
+  "subject",
+  "type",
+  "status",
+  "senderName",
+  "receiverName",
+  "dateStarted",
+  "workingDays",
+  "dateLastActed",
+  "daysFromLastActed",
+  "actionTaken",
+  "remarks",
+  "sheetName",
+  "sourceFile",
+];
+
+const csvEscape = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+
+function RawDataTab() {
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  const [filters, setFilters] = useState({
+    search: "",
+    type: [],
+    status: [],
+    sourceFile: [],
+    dateRange: null,
+  });
+  const [pagination, setPagination] = useState({ current: 1, pageSize: 25 });
+  const [sorter, setSorter] = useState({
+    field: "uploadedAt",
+    order: "descend",
+  });
+  const [detailRow, setDetailRow] = useState(null);
+  const [editingRow, setEditingRow] = useState(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [form] = Form.useForm();
+
+  const filterParams = useCallback(
+    (nextPagination, nextSorter, exportMode = false) => ({
+      page: nextPagination.current,
+      pageSize: nextPagination.pageSize,
+      search: filters.search || undefined,
+      type: filters.type.length ? filters.type.join(",") : undefined,
+      status: filters.status.length ? filters.status.join(",") : undefined,
+      sourceFile: filters.sourceFile.length
+        ? filters.sourceFile.join(",")
+        : undefined,
+      dateFrom: filters.dateRange?.[0]?.format?.("YYYY-MM-DD") || undefined,
+      dateTo: filters.dateRange?.[1]?.format?.("YYYY-MM-DD") || undefined,
+      sortField: nextSorter.field,
+      sortOrder: nextSorter.order,
+      export: exportMode || undefined,
+    }),
+    [filters],
+  );
+
+  const loadRows = useCallback(
+    async (nextPagination, nextSorter) => {
+      setLoading(true);
+      try {
+        const { data } = await transactionApi.getRaw(
+          filterParams(nextPagination, nextSorter),
+        );
+        setRows(data.data || []);
+        setTotal(data.total || 0);
+        setPagination({
+          current: data.page || nextPagination.current,
+          pageSize: data.pageSize || nextPagination.pageSize,
+        });
+      } catch (error) {
+        Swal.fire("Error", getApiMessage(error), "error");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [filterParams],
+  );
+
+  useEffect(() => {
+    loadRows({ current: 1, pageSize: pagination.pageSize }, sorter);
+  }, [filters, loadRows, pagination.pageSize, sorter]);
+
+  const typeOptions = useMemo(
+    () =>
+      Array.from(new Set(rows.map((row) => row.type).filter(Boolean)))
+        .sort()
+        .map((value) => ({ value, label: value })),
+    [rows],
+  );
+  const statusOptions = useMemo(
+    () =>
+      Array.from(new Set(rows.map((row) => row.status).filter(Boolean)))
+        .sort()
+        .map((value) => ({ value, label: value })),
+    [rows],
+  );
+  const sourceOptions = useMemo(
+    () =>
+      Array.from(new Set(rows.map((row) => row.sourceFile).filter(Boolean)))
+        .sort()
+        .map((value) => ({ value, label: value })),
+    [rows],
+  );
+
+  const applySearch = () =>
+    setFilters((prev) => ({ ...prev, search: searchInput }));
+
+  const resetFilters = () => {
+    setSearchInput("");
+    setFilters({
+      search: "",
+      type: [],
+      status: [],
+      sourceFile: [],
+      dateRange: null,
+    });
+    setSorter({ field: "uploadedAt", order: "descend" });
+  };
+
+  const openEditor = (row = null) => {
+    setEditingRow(row);
+    form.setFieldsValue(
+      row || {
+        status: "Pending",
+        type: "IIS",
+        workingDays: 0,
+        daysFromLastActed: 0,
+      },
+    );
+    setEditorOpen(true);
+  };
+
+  const saveRow = async () => {
+    setSaving(true);
+    try {
+      const values = await form.validateFields();
+      if (editingRow?.id) await transactionApi.updateRaw(editingRow.id, values);
+      else await transactionApi.createRaw(values);
+      setEditorOpen(false);
+      setEditingRow(null);
+      loadRows(pagination, sorter);
+      Swal.fire({
+        icon: "success",
+        title: editingRow?.id ? "Raw row updated" : "Raw row created",
+        timer: 1800,
+        showConfirmButton: false,
+      });
+    } catch (error) {
+      if (error?.errorFields) return;
+      Swal.fire("Error", getApiMessage(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteRow = async (row) => {
+    try {
+      await transactionApi.deleteRaw(row.id);
+      loadRows(pagination, sorter);
+      Swal.fire({
+        icon: "success",
+        title: "Raw row deleted",
+        timer: 1600,
+        showConfirmButton: false,
+      });
+    } catch (error) {
+      Swal.fire("Error", getApiMessage(error), "error");
+    }
+  };
+
+  const exportRows = async () => {
+    try {
+      const { data } = await transactionApi.getRaw(
+        filterParams({ current: 1, pageSize: 500 }, sorter, true),
+      );
+      const allRows = data.data || [];
+      if (!allRows.length)
+        return Swal.fire(
+          "No rows",
+          "No raw data matched the current filters.",
+          "info",
+        );
+      const csv = [
+        RAW_DATA_FIELDS.join(","),
+        ...allRows.map((row) =>
+          RAW_DATA_FIELDS.map((field) => csvEscape(row[field])).join(","),
+        ),
+      ].join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `iis-raw-data-${Date.now()}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      Swal.fire("Error", getApiMessage(error), "error");
+    }
+  };
+
+  const columns = [
+    {
+      title: "IIS No.",
+      dataIndex: "transactionNo",
+      key: "transactionNo",
+      width: 100,
+      sorter: true,
+      render: (value) => (
+        <Text code style={{ fontSize: 11 }}>
+          {value || "-"}
+        </Text>
+      ),
+    },
+    {
+      title: "Company / Subject",
+      key: "companyName",
+      sorter: true,
+      width: 280,
+      render: (_, row) => (
+        <Flex vertical>
+          <Text strong style={{ fontSize: 12 }}>
+            {row.companyName || "No company"}
+          </Text>
+          <Text type="secondary" style={{ fontSize: 11 }}>
+            {row.subject || "No subject"}
+          </Text>
+        </Flex>
+      ),
+    },
+    {
+      title: "Sender",
+      dataIndex: "senderName",
+      key: "senderName",
+      width: 150,
+      sorter: true,
+      render: (value) => <Text style={{ fontSize: 11 }}>{value || "-"}</Text>,
+    },
+    {
+      title: "Receiver",
+      dataIndex: "receiverName",
+      key: "receiverName",
+      width: 150,
+      sorter: true,
+      render: (value) => <Text style={{ fontSize: 11 }}>{value || "-"}</Text>,
+    },
+    {
+      title: "Type",
+      dataIndex: "type",
+      key: "type",
+      width: 170,
+      render: (value) => (value ? <Tag color="blue">{value}</Tag> : "-"),
+    },
+    {
+      title: "Status",
+      dataIndex: "status",
+      key: "status",
+      width: 120,
+      render: (value) =>
+        value ? (
+          <Tag
+            color={
+              String(value).toLowerCase().includes("complete")
+                ? "green"
+                : "orange"
+            }
+          >
+            {value}
+          </Tag>
+        ) : (
+          "-"
+        ),
+    },
+    {
+      title: "Last Acted",
+      dataIndex: "dateLastActed",
+      key: "dateLastActed",
+      width: 145,
+      sorter: true,
+      render: (value) => <Text style={{ fontSize: 11 }}>{value || "-"}</Text>,
+    },
+    {
+      title: "Days",
+      dataIndex: "daysFromLastActed",
+      key: "daysFromLastActed",
+      width: 90,
+      sorter: true,
+      render: (value) => (
+        <Badge
+          count={Number(value || 0)}
+          showZero
+          color={Number(value || 0) > 30 ? "#ff4d4f" : "#1677ff"}
+        />
+      ),
+    },
+    {
+      title: "Actions",
+      key: "actions",
+      fixed: "right",
+      width: 128,
+      render: (_, row) => (
+        <Space size={4}>
+          <Tooltip title="Details">
+            <Button
+              size="small"
+              shape="circle"
+              icon={<InfoCircleOutlined />}
+              onClick={() => setDetailRow(row)}
+            />
+          </Tooltip>
+          <Tooltip title="Edit">
+            <Button
+              size="small"
+              shape="circle"
+              icon={<EditOutlined />}
+              onClick={() => openEditor(row)}
+            />
+          </Tooltip>
+          <Popconfirm
+            title="Delete raw row?"
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => deleteRow(row)}
+          >
+            <Button
+              size="small"
+              shape="circle"
+              danger
+              icon={<DeleteOutlined />}
+            />
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  return (
+    <Flex vertical gap={12}>
+      <Card size="small">
+        <Flex gap={8} wrap="wrap" align="center">
+          <Input
+            style={{ width: 260 }}
+            prefix={<SearchOutlined />}
+            placeholder="Search raw data"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            onPressEnter={applySearch}
+            allowClear
+          />
+          <Button icon={<SearchOutlined />} onClick={applySearch}>
+            Search
+          </Button>
+          <Select
+            mode="multiple"
+            allowClear
+            style={{ minWidth: 160 }}
+            placeholder="Type"
+            value={filters.type}
+            onChange={(type) => setFilters((prev) => ({ ...prev, type }))}
+            options={typeOptions}
+          />
+          <Select
+            mode="multiple"
+            allowClear
+            style={{ minWidth: 160 }}
+            placeholder="Status"
+            value={filters.status}
+            onChange={(status) => setFilters((prev) => ({ ...prev, status }))}
+            options={statusOptions}
+          />
+          <Select
+            mode="multiple"
+            allowClear
+            style={{ minWidth: 210 }}
+            placeholder="Source file"
+            value={filters.sourceFile}
+            onChange={(sourceFile) =>
+              setFilters((prev) => ({ ...prev, sourceFile }))
+            }
+            options={sourceOptions}
+          />
+          <DatePicker.RangePicker
+            value={filters.dateRange}
+            onChange={(dateRange) =>
+              setFilters((prev) => ({ ...prev, dateRange }))
+            }
+          />
+          <Button icon={<ReloadOutlined />} onClick={resetFilters}>
+            Reset
+          </Button>
+          <Button icon={<DownloadOutlined />} onClick={exportRows}>
+            Export
+          </Button>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => openEditor()}
+          >
+            New Row
+          </Button>
+        </Flex>
+      </Card>
+
+      <Card
+        size="small"
+        title={
+          <Space>
+            <DatabaseOutlined /> RAW Data
+          </Space>
+        }
+        extra={
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {total.toLocaleString()} row{total === 1 ? "" : "s"}
+          </Text>
+        }
+      >
+        <Table
+          rowKey="id"
+          size="small"
+          loading={loading}
+          dataSource={rows}
+          columns={columns}
+          scroll={{ x: 1360 }}
+          pagination={{
+            current: pagination.current,
+            pageSize: pagination.pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: [10, 25, 50, 100, 250],
+            showTotal: (count) =>
+              `${count.toLocaleString()} raw row${count === 1 ? "" : "s"}`,
+          }}
+          onChange={(nextPagination, _filters, tableSorter) => {
+            const nextSorter = {
+              field: tableSorter.field || "uploadedAt",
+              order: tableSorter.order || "descend",
+            };
+            setSorter(nextSorter);
+            loadRows(nextPagination, nextSorter);
+          }}
+        />
+      </Card>
+
+      <Modal
+        title={editingRow ? "Edit Raw Data Row" : "Create Raw Data Row"}
+        open={editorOpen}
+        onCancel={() => setEditorOpen(false)}
+        onOk={saveRow}
+        confirmLoading={saving}
+        width={840}
+        okText={editingRow ? "Save" : "Create"}
+      >
+        <Form form={form} layout="vertical">
+          <Row gutter={12}>
+            <Col xs={24} md={8}>
+              <Form.Item
+                name="transactionNo"
+                label="IIS No."
+                rules={[{ required: true, message: "Enter an IIS number." }]}
+              >
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="type" label="Type">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="status" label="Status">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="companyEmbId" label="Company EMB ID">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="companyName" label="Company Name">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24}>
+              <Form.Item name="subject" label="Subject">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="senderName" label="Sender">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="receiverName" label="Receiver">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="dateStarted" label="Date Started">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="workingDays" label="Working Days">
+                <InputNumber min={0} style={{ width: "100%" }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="dateLastActed" label="Date Last Acted">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="daysFromLastActed" label="Days From Last Acted">
+                <InputNumber min={0} style={{ width: "100%" }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="sheetName" label="Sheet">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="sourceFile" label="Source File">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24}>
+              <Form.Item name="actionTaken" label="Action Taken">
+                <Input.TextArea rows={2} />
+              </Form.Item>
+            </Col>
+            <Col xs={24}>
+              <Form.Item name="remarks" label="Remarks">
+                <Input.TextArea rows={2} />
+              </Form.Item>
+            </Col>
+          </Row>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="Raw Data Details"
+        open={Boolean(detailRow)}
+        onCancel={() => setDetailRow(null)}
+        footer={<Button onClick={() => setDetailRow(null)}>Close</Button>}
+        width={860}
+      >
+        {detailRow && (
+          <Descriptions bordered size="small" column={1}>
+            {RAW_DATA_FIELDS.map((field) => (
+              <Descriptions.Item key={field} label={field}>
+                {String(detailRow[field] ?? "-")}
+              </Descriptions.Item>
+            ))}
+          </Descriptions>
+        )}
+      </Modal>
+    </Flex>
+  );
+}
+
 function AboutTab() {
   return (
     <Card size="small">
@@ -2868,6 +3520,12 @@ const TAB_DEFS = [
     icon: <CloudServerOutlined />,
     text: "IIS Link Loader",
     children: <IisLinkLoaderTab />,
+  },
+  {
+    key: "raw-data",
+    icon: <DatabaseOutlined />,
+    text: "RAW Data",
+    children: <RawDataTab />,
   },
   {
     key: "logs",

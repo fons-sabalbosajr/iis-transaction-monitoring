@@ -7,6 +7,9 @@ export const TRANSACTION_ANALYTICS_FIELDS = [
 ].join(' ');
 
 const MS_PER_DAY = 86400000;
+const MONTHLY_TREND_START_TIME = Date.UTC(2025, 9, 1);
+const MONTHLY_TREND_START_KEY = '2025-10';
+const EXCLUDED_WEEK_END_KEYS = new Set(['2026-04-02', '2026-04-09']);
 
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
 
@@ -117,6 +120,63 @@ export const toDateKey = (time) => new Date(time).toISOString().slice(0, 10);
 export const formatUtcDateLabel = (time) =>
   new Date(time).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC' });
 
+const addUtcDays = (time, days) => time + (days * MS_PER_DAY);
+
+const isWithinDateWindow = (time, start, end) => time >= start && time <= end;
+
+const monthKeyFromTime = (time) => toDateKey(time).slice(0, 7);
+
+const formatUtcMonth = (monthKey) => {
+  const date = new Date(`${monthKey}-01T00:00:00Z`);
+  return {
+    label: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+    shortLabel: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
+  };
+};
+
+const buildMonthKeys = (latestDataTime) => {
+  if (!latestDataTime || latestDataTime < MONTHLY_TREND_START_TIME) return [MONTHLY_TREND_START_KEY];
+  const keys = [];
+  const latestDate = new Date(latestDataTime);
+  let year = 2025;
+  let month = 9;
+  const latestYear = latestDate.getUTCFullYear();
+  const latestMonth = latestDate.getUTCMonth();
+
+  while (year < latestYear || (year === latestYear && month <= latestMonth)) {
+    keys.push(`${year}-${String(month + 1).padStart(2, '0')}`);
+    month += 1;
+    if (month > 11) {
+      month = 0;
+      year += 1;
+    }
+  }
+  return keys;
+};
+
+const buildWeeklyWindows = (latestDataTime, earliestDataTime) => {
+  if (!latestDataTime) return [];
+  const earliest = Math.max(MONTHLY_TREND_START_TIME, earliestDataTime || MONTHLY_TREND_START_TIME);
+  const windows = [];
+
+  for (let end = latestDataTime; end >= earliest; end = addUtcDays(end, -7)) {
+    const key = toDateKey(end);
+    if (EXCLUDED_WEEK_END_KEYS.has(key)) continue;
+    windows.push({
+      key,
+      end,
+      start: addUtcDays(end, -6),
+      date: new Date(end).toISOString(),
+      label: formatUtcDateLabel(end),
+      total: 0,
+    });
+  }
+
+  return windows.reverse();
+};
+
+const daysFromWindowEnd = (windowEnd, actedTime) => Math.max(0, Math.floor((windowEnd - actedTime) / MS_PER_DAY));
+
 const receiverProfile = (transaction, personnelIndex) => {
   const receiverName = cleanText(transaction.receiverName) || 'Unassigned Receiver';
   const embeddedEmployee = transaction.receiverEmployee || null;
@@ -149,58 +209,111 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   const sectionMap = new Map();
   const unitTrendMap = new Map();
   const monthlyMap = new Map();
-  const dataDayTotals = new Map();
+  let earliestDataTime = 0;
   let latestDataTime = 0;
   let latestUploadTime = 0;
+  const allPreparedRows = [];
 
   transactions.forEach((transaction) => {
-    const profile = receiverProfile(transaction, personnelIndex);
     const dataTime = parseIisDateTime(transaction.dateLastActed);
     const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
-    latestDataTime = dataTime > latestDataTime ? dataTime : latestDataTime;
     latestUploadTime = uploadTime > latestUploadTime ? uploadTime : latestUploadTime;
 
+    if (!dataTime) return;
+
+    const profile = receiverProfile(transaction, personnelIndex);
+    allPreparedRows.push({ transaction, profile, dataTime, uploadTime });
+  });
+
+  const preparedRows = allPreparedRows;
+
+  preparedRows.forEach(({ dataTime }) => {
+    earliestDataTime = earliestDataTime ? Math.min(earliestDataTime, dataTime) : dataTime;
+    latestDataTime = Math.max(latestDataTime, dataTime);
+  });
+
+  const weeklyWindows = buildWeeklyWindows(latestDataTime, earliestDataTime);
+
+  weeklyWindows.forEach((window) => {
+    window.total = preparedRows.filter(({ dataTime }) => dataTime <= window.end).length;
+  });
+
+  const includedWeeklyWindows = weeklyWindows.filter((window) => window.total > 0 || window.end === latestDataTime);
+  const currentWindow = includedWeeklyWindows[includedWeeklyWindows.length - 1] || (latestDataTime ? {
+    key: toDateKey(latestDataTime),
+    end: latestDataTime,
+    start: addUtcDays(latestDataTime, -6),
+    date: new Date(latestDataTime).toISOString(),
+    label: formatUtcDateLabel(latestDataTime),
+    total: 0,
+  } : null);
+  const previousWindow = includedWeeklyWindows.length > 1 ? includedWeeklyWindows[includedWeeklyWindows.length - 2] : null;
+
+  const ensureReceiver = (profile) => {
     if (!receiverMap.has(profile.summaryKey)) {
       receiverMap.set(profile.summaryKey, {
         ...profile,
         count: 0,
         daysTotal: 0,
         latestDataTime: 0,
+        weeklyCounts: new Map(),
       });
     }
     const receiver = receiverMap.get(profile.summaryKey);
     setBetterProfile(receiver, profile);
-    receiver.count += 1;
-    receiver.daysTotal += toNumber(transaction.daysFromLastActed);
-    receiver.latestDataTime = dataTime > receiver.latestDataTime ? dataTime : receiver.latestDataTime;
+    return receiver;
+  };
 
-    const sectionKey = profile.section || 'Unassigned';
-    if (!sectionMap.has(sectionKey)) sectionMap.set(sectionKey, { section: sectionKey, count: 0, latest: 0 });
-    const section = sectionMap.get(sectionKey);
-    section.count += 1;
-    section.latest = dataTime > section.latest ? dataTime : section.latest;
+  preparedRows.forEach(({ profile, dataTime }) => {
+    const receiver = ensureReceiver(profile);
 
-    if (dataTime > 0) {
-      const dayKey = toDateKey(dataTime);
-      const monthKey = dayKey.slice(0, 7);
-      dataDayTotals.set(dayKey, (dataDayTotals.get(dayKey) || 0) + 1);
+    includedWeeklyWindows.forEach((window) => {
+      if (dataTime > window.end) return;
+      receiver.weeklyCounts.set(window.key, (receiver.weeklyCounts.get(window.key) || 0) + 1);
+    });
+
+    if (currentWindow && dataTime <= currentWindow.end) {
+      receiver.count += 1;
+      receiver.daysTotal += daysFromWindowEnd(currentWindow.end, dataTime);
+      receiver.latestDataTime = Math.max(receiver.latestDataTime, dataTime);
+
+      const sectionKey = profile.section || 'Unassigned';
+      if (!sectionMap.has(sectionKey)) sectionMap.set(sectionKey, { section: sectionKey, count: 0, latest: 0 });
+      const section = sectionMap.get(sectionKey);
+      section.count += 1;
+      section.latest = Math.max(section.latest, dataTime);
+    }
+
+    if (dataTime >= MONTHLY_TREND_START_TIME) {
+      const monthKey = monthKeyFromTime(dataTime);
       monthlyMap.set(monthKey, (monthlyMap.get(monthKey) || 0) + 1);
 
       if (!unitTrendMap.has(monthKey)) unitTrendMap.set(monthKey, {});
       const sections = unitTrendMap.get(monthKey);
+      const sectionKey = profile.section || 'Unassigned';
       sections[sectionKey] = (sections[sectionKey] || 0) + 1;
     }
   });
 
-  const latestDataKey = latestDataTime ? toDateKey(latestDataTime) : '';
-  const latestDataCount = latestDataKey ? dataDayTotals.get(latestDataKey) || 0 : 0;
+  const monthKeys = buildMonthKeys(latestDataTime);
+  const monthlyTrend = monthKeys.map((key) => {
+    const { label, shortLabel } = formatUtcMonth(key);
+    return {
+      key,
+      label,
+      shortLabel,
+      count: monthlyMap.get(key) || 0,
+      cumulative: monthlyMap.get(key) || 0,
+    };
+  });
 
   const monitoringRows = [...receiverMap.values()]
     .map((receiver) => {
-      const historyTime = latestDataTime || receiver.latestDataTime || latestUploadTime;
-      const pendingHistory = historyTime
-        ? [{ date: new Date(historyTime).toISOString(), label: formatUtcDateLabel(historyTime), count: receiver.count }]
-        : [];
+      const pendingHistory = includedWeeklyWindows.map((window) => ({
+        date: window.date,
+        label: window.label,
+        count: receiver.weeklyCounts.get(window.key) || 0,
+      }));
       return {
         summaryKey: receiver.summaryKey,
         embId: receiver.embId,
@@ -211,32 +324,39 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
         status: receiver.status,
         matchedPersonnel: receiver.matchedPersonnel,
         pendingHistory,
-        latestPendingDate: pendingHistory[0]?.date || null,
-        latestPendingLabel: pendingHistory[0]?.label || '',
+        latestPendingDate: currentWindow?.date || null,
+        latestPendingLabel: currentWindow?.label || '',
         latestPendingCount: receiver.count,
         averageDaysFromLastActed: receiver.count ? receiver.daysTotal / receiver.count : 0,
+        previousPendingCount: previousWindow ? receiver.weeklyCounts.get(previousWindow.key) || 0 : 0,
       };
     })
     .sort((left, right) => right.latestPendingCount - left.latestPendingCount || left.employeeName.localeCompare(right.employeeName));
 
-  const unitTrend = [...unitTrendMap.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([month, sections]) => {
-      const date = new Date(`${month}-01T00:00:00Z`);
+  const unitTrend = monthKeys
+    .map((month) => {
+      const sections = unitTrendMap.get(month) || {};
+      const { label, shortLabel } = formatUtcMonth(month);
       return {
         key: month,
-        label: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
-        shortLabel: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
+        label,
+        shortLabel,
         sections,
       };
-    });
+    })
+    .filter((point) => Object.values(point.sections).some((count) => toNumber(count) > 0));
 
   return {
-    totalTransactions: transactions.length,
+    totalTransactions: currentWindow?.total || 0,
+    previousTotalTransactions: previousWindow?.total || 0,
+    allTransactionCount: transactions.length,
     latestDataTime,
     latestUploadTime,
-    latestDataCount,
+    latestDataCount: currentWindow?.total || 0,
+    currentWindow,
+    previousWindow,
     monthlyCounts: monthlyMap,
+    monthlyTrend,
     unitTrend,
     transactionSections: [...sectionMap.values()].sort((left, right) => right.count - left.count),
     monitoringRows,

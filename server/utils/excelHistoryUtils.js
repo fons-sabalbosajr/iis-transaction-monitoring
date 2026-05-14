@@ -7,8 +7,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /** Path to summary.xlsx relative to the server/utils directory */
 const SUMMARY_FILE = resolve(__dirname, '../../a_rawdata/summary.xlsx');
+const DATA_VIZ_SHEET = 'data_viz';
 const DATA_VIZ_BD_SHEET = 'data_viz_bd';
 const DATA_VIZ_UNIT_SHEET = 'data_viz_unit';
+const EXCLUDED_WEEK_KEYS = new Set(['2026-04-02', '2026-04-09']);
 
 /**
  * Parsed weekly snapshot entry from the data_viz_bd sheet.
@@ -17,6 +19,7 @@ const DATA_VIZ_UNIT_SHEET = 'data_viz_unit';
 
 let _cache = null;
 let _unitCache = null;
+let _monitoringCache = null;
 
 const extractCellValue = (cell, defval = null) => {
   let v = cell.value;
@@ -151,6 +154,18 @@ const isoDate = (date) => {
   return `${y}-${m}-${d}`;
 };
 
+const normalizePersonKey = (value = '') => String(value || '')
+  .toLowerCase()
+  .replace(/[^a-z0-9\s]/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+const numericValue = (value) => {
+  if (value === '' || value === null || value === undefined) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+
 /**
  * Reads and parses the data_viz_unit sheet from summary.xlsx.
  * Returns upload-date snapshots of IIS transaction counts per unit.
@@ -192,17 +207,21 @@ export const loadUnitHistory = async () => {
         if (!dateVal) return null;
         const date = dateVal instanceof Date ? dateVal : new Date(dateVal);
         if (Number.isNaN(date.getTime())) return null;
+        const key = isoDate(date);
         const sections = {};
         unitNames.forEach((unit, i) => {
           const raw = row[i + 1];
           const num = Number(raw ?? null);
           sections[unit] = Number.isFinite(num) ? num : 0;
         });
+        const total = Object.values(sections).reduce((sum, count) => sum + count, 0);
+        if (EXCLUDED_WEEK_KEYS.has(key) || total <= 0) return null;
         return {
-          key: isoDate(date),
+          key,
           label: formatUnitDate(date),
           shortLabel: shortUnitDate(date),
           sections,
+          total,
         };
       })
       .filter(Boolean)
@@ -220,4 +239,124 @@ export const loadUnitHistory = async () => {
 /** Clears the unit history cache (useful after a file update). */
 export const clearUnitHistoryCache = () => {
   _unitCache = null;
+};
+
+/**
+ * Reads data_viz from summary.xlsx and returns per-person weekly monitoring rows.
+ * This mirrors the sheet that feeds data_viz_bd and data_viz_unit.
+ */
+export const loadDataVizMonitoringRows = async () => {
+  if (_monitoringCache) return _monitoringCache;
+
+  if (!existsSync(SUMMARY_FILE)) {
+    console.warn('[excelHistoryUtils] summary.xlsx not found for data_viz');
+    _monitoringCache = { rows: [], latestDate: null, latestKey: '', previousDate: null, previousKey: '' };
+    return _monitoringCache;
+  }
+
+  try {
+    const buffer = readFileSync(SUMMARY_FILE);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer);
+    const sheet = workbook.getWorksheet(DATA_VIZ_SHEET);
+
+    if (!sheet) {
+      console.warn(`[excelHistoryUtils] Sheet "${DATA_VIZ_SHEET}" not found in summary.xlsx`);
+      _monitoringCache = { rows: [], latestDate: null, latestKey: '', previousDate: null, previousKey: '' };
+      return _monitoringCache;
+    }
+
+    const rows = worksheetToArrays(sheet, null);
+    const headerIndex = rows.findIndex((row) =>
+      row.some((cell) => compactHeader(cell) === 'name') &&
+      row.some((cell) => compactHeader(cell) === 'division') &&
+      row.some((cell) => compactHeader(cell) === 'section')
+    );
+    const headers = rows[headerIndex] || [];
+    const averageIndex = headers.findIndex((header) => compactHeader(header).includes('average'));
+    const dateColumns = headers
+      .map((header, index) => {
+        if (!header) return null;
+        const date = header instanceof Date ? header : new Date(header);
+        if (Number.isNaN(date.getTime())) return null;
+        const key = isoDate(date);
+        if (!/^20\d{2}-\d{2}-\d{2}$/.test(key)) return null;
+        if (EXCLUDED_WEEK_KEYS.has(key)) return null;
+        return { index, date, key, label: formatUnitDate(date) };
+      })
+      .filter(Boolean);
+
+    const rawEmployeeRows = rows.slice(headerIndex >= 0 ? headerIndex + 1 : 3)
+      .map((row) => {
+        const employeeName = String(row[1] || '').trim();
+        if (!employeeName) return null;
+        const history = dateColumns.map((column) => ({
+          ...column,
+          count: numericValue(row[column.index]),
+        }));
+        return {
+          summaryKey: normalizePersonKey(employeeName),
+          embId: '',
+          employeeName,
+          employeeType: String(row[2] || '').trim(),
+          division: String(row[3] || '').trim() || 'Unassigned',
+          section: String(row[4] || '').trim() || 'Unassigned',
+          history,
+          averageDaysFromLastActed: averageIndex >= 0 ? numericValue(row[averageIndex]) ?? 0 : 0,
+        };
+      })
+      .filter(Boolean);
+
+    const activeDateColumns = dateColumns.filter((column) =>
+      rawEmployeeRows.some((row) => row.history.some((entry) => entry.key === column.key && entry.count !== null))
+    );
+    const latest = activeDateColumns[activeDateColumns.length - 1] || null;
+    const previous = activeDateColumns.length > 1 ? activeDateColumns[activeDateColumns.length - 2] : null;
+
+    const monitoringRows = rawEmployeeRows.map((row) => {
+      const pendingHistory = activeDateColumns.map((column) => {
+        const entry = row.history.find((item) => item.key === column.key);
+        return {
+          date: column.date.toISOString(),
+          label: column.label,
+          count: entry?.count ?? 0,
+        };
+      });
+      const latestEntry = latest ? pendingHistory.find((entry) => entry.date === latest.date.toISOString()) : null;
+      const previousEntry = previous ? pendingHistory.find((entry) => entry.date === previous.date.toISOString()) : null;
+      return {
+        summaryKey: row.summaryKey,
+        embId: row.embId,
+        employeeName: row.employeeName,
+        employeeType: row.employeeType,
+        division: row.division,
+        section: row.section,
+        pendingHistory,
+        latestPendingDate: latest?.date.toISOString() || null,
+        latestPendingLabel: latest?.label || '',
+        latestPendingCount: latestEntry?.count ?? 0,
+        previousPendingCount: previousEntry?.count ?? 0,
+        averageDaysFromLastActed: row.averageDaysFromLastActed,
+        matchedPersonnel: false,
+      };
+    });
+
+    _monitoringCache = {
+      rows: monitoringRows,
+      latestDate: latest?.date || null,
+      latestKey: latest?.key || '',
+      previousDate: previous?.date || null,
+      previousKey: previous?.key || '',
+    };
+    return _monitoringCache;
+  } catch (err) {
+    console.error('[excelHistoryUtils] Failed to read data_viz:', err.message);
+    _monitoringCache = { rows: [], latestDate: null, latestKey: '', previousDate: null, previousKey: '' };
+    return _monitoringCache;
+  }
+};
+
+/** Clears the data_viz monitoring cache. */
+export const clearDataVizMonitoringCache = () => {
+  _monitoringCache = null;
 };

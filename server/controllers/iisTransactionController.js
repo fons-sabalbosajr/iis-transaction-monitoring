@@ -2,6 +2,8 @@ import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
 import { getCachedIisAnalytics, getCachedReceiverGroups, invalidateIisDataCache } from '../services/iisDataCacheService.js';
+import { loadDataVizMonitoringRows } from '../utils/excelHistoryUtils.js';
+import { normalizePersonKey, parseIisDateTime } from '../utils/iisTransactionAnalytics.js';
 
 const MAX_IMPORT_ROWS = 15000;
 const TRANSACTION_LIST_FIELDS = [
@@ -15,6 +17,11 @@ const parseRegex = (value) => new RegExp(String(value).replace(/[.*+?^${}()|[\]\
 const getRowKey = (row) => String(row?.transactionKey || row?.id || '').trim();
 
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
+const EDITABLE_TRANSACTION_FIELDS = [
+  'transactionNo', 'companyEmbId', 'companyName', 'subject', 'type', 'status',
+  'senderName', 'receiverName', 'dateStarted', 'workingDays', 'dateLastActed',
+  'daysFromLastActed', 'actionTaken', 'remarks', 'sheetName', 'sourceFile'
+];
 
 const compactEmployee = (employee) => employee ? {
   _id: String(employee._id),
@@ -59,6 +66,80 @@ const toMutableTransactionUpdate = (row, userEmail) => {
   return update;
 };
 
+const toPublicTransaction = ({ transactionKey, ...row }) => ({ ...row, id: transactionKey, transactionKey });
+
+const toEditableUpdate = (body = {}) => {
+  const update = {};
+  EDITABLE_TRANSACTION_FIELDS.forEach((field) => {
+    if (body[field] === undefined) return;
+    if (['workingDays', 'daysFromLastActed'].includes(field)) {
+      const number = Number(body[field] || 0);
+      update[field] = Number.isFinite(number) ? number : 0;
+      return;
+    }
+    update[field] = cleanText(body[field]);
+  });
+  return update;
+};
+
+const idFilter = (id) => ({
+  $or: [
+    { transactionKey: id },
+    ...(id.match(/^[a-f\d]{24}$/i) ? [{ _id: id }] : []),
+  ],
+});
+
+const sortValue = (row, field) => {
+  if (field === 'dateLastActed' || field === 'dateStarted') return parseIisDateTime(row[field]);
+  if (field === 'daysFromLastActed' || field === 'workingDays') return Number(row[field] || 0);
+  if (field === 'uploadedAt' || field === 'createdAt' || field === 'updatedAt') return row[field] ? new Date(row[field]).getTime() : 0;
+  return String(row[field] || '').toLowerCase();
+};
+
+const buildDateRangeFilter = (rows, start, end) => {
+  const startTime = parseIisDateTime(start);
+  const endTime = parseIisDateTime(end);
+  if (!startTime && !endTime) return rows;
+  const inclusiveEnd = endTime ? endTime + 86399999 : 0;
+  return rows.filter((row) => {
+    const rowTime = parseIisDateTime(row.dateLastActed || row.dateStarted);
+    if (!rowTime) return false;
+    if (startTime && rowTime < startTime) return false;
+    if (inclusiveEnd && rowTime > inclusiveEnd) return false;
+    return true;
+  });
+};
+
+const buildWorkbookReceiverGroups = (rows = []) => rows
+  .map((row) => {
+    const count = Number(row.latestPendingCount || 0);
+    return {
+      key: row.summaryKey || normalizePersonKey(row.employeeName),
+      receiverName: row.employeeName || 'Unassigned Receiver',
+      receiverEmployee: null,
+      employeeType: row.employeeType || '',
+      division: row.division || '',
+      section: row.section || '',
+      rawReceiverNames: [row.employeeName].filter(Boolean),
+      senders: [],
+      types: ['Summary'],
+      statuses: count > 0 ? ['Pending'] : ['No Pending'],
+      sourceFiles: ['summary.xlsx:data_viz'],
+      threadCount: count,
+      rowCount: count,
+      latestPendingCount: count,
+      previousPendingCount: Number(row.previousPendingCount || 0),
+      avgDays: Number(row.averageDaysFromLastActed || 0),
+      latestTime: row.latestPendingDate ? new Date(row.latestPendingDate).getTime() : 0,
+      latest: { dateLastActed: row.latestPendingDate || '', dateStarted: '' },
+      transactions: [],
+      threads: [],
+      summarySource: 'summary.xlsx',
+    };
+  })
+  .filter((row) => row.rowCount > 0)
+  .sort((left, right) => right.rowCount - left.rowCount || left.receiverName.localeCompare(right.receiverName));
+
 export const getTransactions = async (req, res, next) => {
   try {
     const filter = {};
@@ -85,7 +166,7 @@ export const getTransactions = async (req, res, next) => {
       .limit(limit)
       .lean()
       .maxTimeMS(20000);
-    return res.json({ data: rows.map(({ transactionKey, ...row }) => ({ ...row, id: transactionKey, transactionKey })) });
+    return res.json({ data: rows.map(toPublicTransaction) });
   } catch (error) {
     return next(error);
   }
@@ -93,6 +174,8 @@ export const getTransactions = async (req, res, next) => {
 
 export const getReceiverGroups = async (_req, res, next) => {
   try {
+    const dataViz = await loadDataVizMonitoringRows();
+    if (dataViz.rows?.length) return res.json({ data: buildWorkbookReceiverGroups(dataViz.rows), source: 'summary.xlsx' });
     return res.json({ data: await getCachedReceiverGroups() });
   } catch (error) {
     return next(error);
@@ -125,6 +208,108 @@ export const matchReceiverToPersonnel = async (req, res, next) => {
       receiverNames,
       employee: receiverEmployee,
     });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getRawTransactions = async (req, res, next) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(500, Math.max(1, parseInt(req.query.pageSize, 10) || 25));
+    const sortField = EDITABLE_TRANSACTION_FIELDS.includes(req.query.sortField) || ['uploadedAt', 'createdAt', 'updatedAt'].includes(req.query.sortField)
+      ? req.query.sortField
+      : 'uploadedAt';
+    const sortOrder = req.query.sortOrder === 'ascend' ? 1 : -1;
+    const filter = {};
+
+    if (req.query.search) {
+      const regex = parseRegex(req.query.search);
+      filter.$or = [
+        { transactionNo: regex },
+        { companyName: regex },
+        { subject: regex },
+        { senderName: regex },
+        { receiverName: regex },
+        { actionTaken: regex },
+        { remarks: regex },
+        { sourceFile: regex },
+      ];
+    }
+    if (req.query.type) filter.type = { $in: String(req.query.type).split(',').map(cleanText).filter(Boolean) };
+    if (req.query.status) filter.status = { $in: String(req.query.status).split(',').map(cleanText).filter(Boolean) };
+    if (req.query.sourceFile) filter.sourceFile = { $in: String(req.query.sourceFile).split(',').map(cleanText).filter(Boolean) };
+
+    const hasDateRange = Boolean(req.query.dateFrom || req.query.dateTo);
+    let rows;
+    let total;
+    if (hasDateRange || req.query.export === 'true') {
+      rows = await IISTransaction.find(filter).select(TRANSACTION_LIST_FIELDS).lean().maxTimeMS(30000);
+      rows = buildDateRangeFilter(rows, req.query.dateFrom, req.query.dateTo);
+      rows.sort((left, right) => {
+        const leftValue = sortValue(left, sortField);
+        const rightValue = sortValue(right, sortField);
+        if (leftValue < rightValue) return -1 * sortOrder;
+        if (leftValue > rightValue) return 1 * sortOrder;
+        return 0;
+      });
+      total = rows.length;
+      if (req.query.export !== 'true') rows = rows.slice((page - 1) * pageSize, page * pageSize);
+    } else {
+      total = await IISTransaction.countDocuments(filter);
+      rows = await IISTransaction.find(filter)
+        .select(TRANSACTION_LIST_FIELDS)
+        .sort({ [sortField]: sortOrder })
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
+        .lean()
+        .maxTimeMS(20000);
+    }
+
+    return res.json({ data: rows.map(toPublicTransaction), total, page, pageSize });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const createRawTransaction = async (req, res, next) => {
+  try {
+    const transactionKey = cleanText(req.body?.transactionKey) || getRowKey(req.body) || `manual-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const row = await IISTransaction.create({
+      transactionKey,
+      ...toEditableUpdate(req.body),
+      importedBy: req.user?.email || req.user?.name || 'developer-manager',
+      uploadedAt: req.body?.uploadedAt ? new Date(req.body.uploadedAt) : new Date(),
+    });
+    invalidateIisDataCache();
+    return res.status(201).json({ data: toPublicTransaction(row.toObject()) });
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ message: 'A raw transaction with this key already exists.' });
+    return next(error);
+  }
+};
+
+export const updateRawTransaction = async (req, res, next) => {
+  try {
+    const row = await IISTransaction.findOneAndUpdate(
+      idFilter(cleanText(req.params.id)),
+      { $set: toEditableUpdate(req.body) },
+      { new: true, runValidators: true }
+    ).lean();
+    if (!row) return res.status(404).json({ message: 'Raw transaction was not found.' });
+    invalidateIisDataCache();
+    return res.json({ data: toPublicTransaction(row) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const deleteRawTransaction = async (req, res, next) => {
+  try {
+    const result = await IISTransaction.deleteOne(idFilter(cleanText(req.params.id)));
+    if (!result.deletedCount) return res.status(404).json({ message: 'Raw transaction was not found.' });
+    invalidateIisDataCache();
+    return res.json({ deleted: result.deletedCount });
   } catch (error) {
     return next(error);
   }
@@ -214,6 +399,8 @@ export const clearTransactions = async (_req, res, next) => {
 
 export const getTransactionMonitoringSummary = async (_req, res, next) => {
   try {
+    const dataViz = await loadDataVizMonitoringRows();
+    if (dataViz.rows?.length) return res.json({ data: dataViz.rows });
     const analytics = await getCachedIisAnalytics();
     return res.json({ data: analytics.monitoringRows });
   } catch (error) {

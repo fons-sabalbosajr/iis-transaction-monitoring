@@ -470,8 +470,8 @@ const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
 let _dashboardCache = {};
 let _dashboardRequest = {};
 const DASHBOARD_REFRESH_MS = 10000;
-const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v1";
-const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v1";
+const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v2";
+const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v2";
 
 const dashboardModeKey = (publicMode) => (publicMode ? "public" : "private");
 const dashboardCacheStorageKey = (publicMode) => (publicMode ? DASHBOARD_PUBLIC_CACHE_KEY : DASHBOARD_CACHE_KEY);
@@ -1088,7 +1088,7 @@ function GeneralAvgDaysGauge({ value, count }) {
         </div>
       </div>
       <Text className="general-avg-gauge-desc">
-        Weighted avg. days from last acted across current IIS accounts. Lower means faster movement.
+        Average of current personnel days from last acted. Lower means faster movement.
       </Text>
       <Text className="general-avg-gauge-count">
         From {formatNumber(count)} IIS account{count === 1 ? "" : "s"}
@@ -1777,10 +1777,11 @@ export default function DashboardPage({ publicMode = false }) {
       const current = rows.reduce((sum, row) => sum + row.current, 0);
       const previous = rows.reduce((sum, row) => sum + row.previous, 0);
       return { ...division, current, previous, rows };
-    });
+    }).filter((division) => division.current > 0);
 
     const avgMap = new Map();
     monitoringDetails.forEach((row) => {
+      if (row.current <= 0) return;
       if (!avgMap.has(row.section))
         avgMap.set(row.section, {
           section: row.section,
@@ -1789,9 +1790,8 @@ export default function DashboardPage({ publicMode = false }) {
           employees: 0,
         });
       const entry = avgMap.get(row.section);
-      const weight = Math.max(0, row.averageWeight || row.current || 0);
-      entry.total += row.averageDays * weight;
-      entry.accounts += weight;
+      entry.total += row.averageDays;
+      entry.accounts += 1;
       entry.employees += 1;
     });
     const averageDays = [...avgMap.values()]
@@ -1803,15 +1803,9 @@ export default function DashboardPage({ publicMode = false }) {
     const grandAverageRows = allMonitoringDetails.filter(
       (row) => row.averageWeight > 0,
     );
-    const grandAverageCount = grandAverageRows.reduce(
-      (sum, row) => sum + row.averageWeight,
-      0,
-    );
+    const grandAverageCount = grandAverageRows.length;
     const grandAverageDays = grandAverageCount
-      ? grandAverageRows.reduce(
-        (sum, row) => sum + (row.averageDays * row.averageWeight),
-        0,
-      ) / grandAverageCount
+      ? grandAverageRows.reduce((sum, row) => sum + row.averageDays, 0) / grandAverageCount
       : 0;
 
     const transactionSections = normalizedTransactionSections
@@ -1821,8 +1815,7 @@ export default function DashboardPage({ publicMode = false }) {
       .sort((left, right) => right.count - left.count);
 
     const trend = (transactionSummary.trend || []).reduce((acc, month) => {
-      const count = month.count;
-      if (count <= 0) return acc;
+      const count = toNumber(month.count);
       acc.push({
         key: month.key,
         label: month.label,
@@ -2690,7 +2683,7 @@ export default function DashboardPage({ publicMode = false }) {
                   render: (_, row) => `${row.average.toFixed(2)}d`,
                 },
                 {
-                  title: "IIS Accounts",
+                  title: "Personnel Averaged",
                   dataIndex: "accounts",
                   key: "accounts",
                   align: "right",

@@ -1,4 +1,5 @@
 import { getCachedIisAnalytics } from '../services/iisDataCacheService.js';
+import { loadDataVizMonitoringRows, loadUnitHistory, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
 import { normalizeSection } from '../utils/sectionAliases.js';
 import { logActivity } from '../models/Log.js';
 
@@ -25,60 +26,63 @@ const mergeNormalizedSections = (sections = {}) => {
 };
 
 const buildDashboardAnalyticsPayload = async () => {
-  const now = new Date();
-  const months = Array.from({ length: now.getMonth() + 1 }, (_, month) => {
-    const date = new Date(now.getFullYear(), month, 1);
-    return {
-      key: `${now.getFullYear()}-${String(month + 1).padStart(2, '0')}`,
-      label: date.toLocaleDateString(undefined, { month: 'long' }),
-      shortLabel: date.toLocaleDateString(undefined, { month: 'short' }),
-      count: 0,
-      cumulative: 0,
-      sections: {}
-    };
-  });
-  const analytics = await getCachedIisAnalytics();
-  const totalTransactions = analytics.totalTransactions;
-
-  const currentMonth = months[months.length - 1];
-  months.forEach((month) => {
-    month.count = analytics.monthlyCounts.get(month.key) || 0;
-    month.cumulative = month.count;
-  });
-
-  if (currentMonth && currentMonth.count === 0 && analytics.latestDataTime > 0) {
-    const latestMonthKey = new Date(analytics.latestDataTime).toISOString().slice(0, 7);
-    if (currentMonth.key === latestMonthKey) currentMonth.count = totalTransactions;
-    currentMonth.cumulative = currentMonth.count;
-  }
-
-  const latestDataCount = analytics.latestDataCount;
-  const previousTotalTransactions = Math.max(0, totalTransactions - latestDataCount);
-  const unitTrend = analytics.unitTrend.map((point) => ({
+  const [analytics, weeklyHistory, unitHistory, dataViz] = await Promise.all([
+    getCachedIisAnalytics(),
+    loadWeeklyHistory(),
+    loadUnitHistory(),
+    loadDataVizMonitoringRows(),
+  ]);
+  const workbookRows = dataViz.rows || [];
+  const useWorkbook = workbookRows.length > 0 && weeklyHistory.snapshots.length > 0;
+  const latestWeekly = weeklyHistory.snapshots[weeklyHistory.snapshots.length - 1] || null;
+  const latestUnit = unitHistory.snapshots.find((point) => point.key === dataViz.latestKey)
+    || unitHistory.snapshots[unitHistory.snapshots.length - 1]
+    || null;
+  const totalTransactions = useWorkbook ? weeklyHistory.latestTotal : analytics.totalTransactions;
+  const previousTotalTransactions = useWorkbook ? weeklyHistory.previousTotal : analytics.previousTotalTransactions || 0;
+  const rawUnitTrend = useWorkbook ? unitHistory.snapshots : analytics.unitTrend;
+  const unitTrend = rawUnitTrend.map((point) => ({
     ...point,
     sections: mergeNormalizedSections(point.sections),
   }));
   const sectionMap = new Map();
-  analytics.transactionSections.forEach((row) => {
+  const sectionSource = useWorkbook && latestUnit
+    ? Object.entries(latestUnit.sections || {}).map(([section, count]) => ({ section, count, latest: latestUnit.key }))
+    : analytics.transactionSections;
+  sectionSource.forEach((row) => {
     const key = normalizeSection(sectionName(row.section));
     const existing = sectionMap.get(key) || { key, section: key, count: 0, latest: 0 };
     existing.count += row.count;
-    existing.latest = Math.max(existing.latest, row.latest || 0);
+    existing.latest = Math.max(existing.latest, typeof row.latest === 'number' ? row.latest : new Date(row.latest || latestUnit?.key || 0).getTime());
     sectionMap.set(key, existing);
   });
   const transactionSections = [...sectionMap.values()]
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count);
+  const trend = useWorkbook
+    ? weeklyHistory.monthlyTotals.map(({ key, total }) => {
+        const date = new Date(`${key}-01T00:00:00Z`);
+        return {
+          key,
+          label: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+          shortLabel: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
+          count: total,
+          cumulative: total,
+        };
+      })
+    : analytics.monthlyTrend || [];
 
   return {
-    monitoringRows: analytics.monitoringRows || [],
+    monitoringRows: useWorkbook ? workbookRows : analytics.monitoringRows || [],
     transactionSummary: {
       totalTransactions,
       previousTotalTransactions,
-      latestUploadCount: latestDataCount,
-      latestTime: analytics.latestDataTime || analytics.latestUploadTime,
-      latestDataTime: analytics.latestDataTime || analytics.latestUploadTime,
-      trend: months,
+      latestUploadCount: totalTransactions,
+      latestTime: useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime,
+      latestDataTime: useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime,
+      currentWindow: useWorkbook ? { key: dataViz.latestKey, date: dataViz.latestDate, total: totalTransactions } : analytics.currentWindow || null,
+      previousWindow: useWorkbook ? { key: dataViz.previousKey, date: dataViz.previousDate, total: previousTotalTransactions } : analytics.previousWindow || null,
+      trend,
       unitTrend,
       transactionSections,
     }

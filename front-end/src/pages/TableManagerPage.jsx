@@ -54,7 +54,7 @@ const { Text, Title } = Typography;
 let _monitoringCache = null;
 let _monitoringPersonnelCache = null;
 let _monitoringRequest = null;
-const MONITORING_CACHE_KEY = "embr3.iisMonitoring.rows.v1";
+const MONITORING_CACHE_KEY = "embr3.iisMonitoring.rows.v2";
 
 const loadSessionMonitoringCache = async () => {
   if (_monitoringCache) return _monitoringCache;

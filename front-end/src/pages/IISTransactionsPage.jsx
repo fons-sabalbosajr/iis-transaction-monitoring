@@ -64,7 +64,7 @@ let _txCache = null;
 let _txGroupCache = null;
 let _txPersonnelCache = null;
 let _txRequest = null;
-const TX_GROUP_CACHE_KEY = 'embr3.iisTransactions.receiverGroups.v1';
+const TX_GROUP_CACHE_KEY = 'embr3.iisTransactions.receiverGroups.v2';
 
 const loadSessionTxGroupCache = () => {
   if (_txGroupCache) return _txGroupCache;
@@ -596,9 +596,9 @@ export default function IISTransactionsPage() {
         return {
           key: group.key,
           name: group.receiverEmployee?.name || group.receiverName,
-          employeeType: group.receiverEmployee?.employeeType || null,
-          division: group.receiverEmployee?.division || null,
-          section: group.receiverEmployee?.section || null,
+          employeeType: group.receiverEmployee?.employeeType || group.employeeType || null,
+          division: group.receiverEmployee?.division || group.division || null,
+          section: group.receiverEmployee?.section || group.section || null,
           pendingCount,
           avgDays,
           matched: Boolean(group.receiverEmployee),
@@ -934,6 +934,8 @@ export default function IISTransactionsPage() {
             <div>
               {group.receiverEmployee ? (
                 <Text type="secondary" style={{ fontSize: 11 }}>{group.receiverEmployee.embId || 'Matched employee'} - {group.receiverEmployee.division || 'No division'}</Text>
+              ) : group.division || group.section ? (
+                <Text type="secondary" style={{ fontSize: 11 }}>{[group.division, group.section].filter(Boolean).join(' - ')}</Text>
               ) : (
                 <Text type="secondary" style={{ fontSize: 11 }}>No employee match yet</Text>
               )}
