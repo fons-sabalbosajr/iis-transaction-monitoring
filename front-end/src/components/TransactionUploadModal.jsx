@@ -128,9 +128,20 @@ export default function TransactionUploadModal({ open, onClose }) {
       let updated = 0;
       let skipped = 0;
       let total = 0;
+      const uploadSessionId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const chunkCount = Math.ceil(payloadRows.length / IMPORT_CHUNK_SIZE);
       for (let index = 0; index < payloadRows.length; index += IMPORT_CHUNK_SIZE) {
         const chunk = payloadRows.slice(index, index + IMPORT_CHUNK_SIZE);
-        const { data } = await transactionApi.importRows(chunk);
+        const chunkIndex = Math.floor(index / IMPORT_CHUNK_SIZE) + 1;
+        const { data } = await transactionApi.importRows(chunk, {
+          headers: {
+            'x-upload-session-id': uploadSessionId,
+            'x-upload-file-name': selectedFile.name,
+            'x-upload-total-rows': String(payloadRows.length),
+            'x-upload-chunk-index': String(chunkIndex),
+            'x-upload-chunk-count': String(chunkCount),
+          },
+        });
         inserted += data.inserted || 0;
         updated += data.updated || 0;
         skipped += data.skipped || 0;

@@ -1,9 +1,10 @@
 import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
+import { logActivity } from '../models/Log.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
 import { getCachedIisAnalytics, getCachedReceiverGroups, invalidateIisDataCache } from '../services/iisDataCacheService.js';
-import { loadDataVizMonitoringRows } from '../utils/excelHistoryUtils.js';
-import { normalizePersonKey, parseIisDateTime } from '../utils/iisTransactionAnalytics.js';
+import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
+import { mergeMonitoringRowsWithUploadBatch, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
 
 const MAX_IMPORT_ROWS = 15000;
 const TRANSACTION_LIST_FIELDS = [
@@ -140,6 +141,32 @@ const buildWorkbookReceiverGroups = (rows = []) => rows
   .filter((row) => row.rowCount > 0)
   .sort((left, right) => right.rowCount - left.rowCount || left.receiverName.localeCompare(right.receiverName));
 
+const getLatestUploadFilter = async () => {
+  const uploadRows = await IISTransaction.find({ uploadedAt: { $exists: true, $ne: null } })
+    .select('uploadedAt')
+    .sort({ uploadedAt: -1 })
+    .lean()
+    .maxTimeMS(20000);
+  const batch = selectLatestUploadBatch(uploadRows);
+  if (!batch?.endTime) return null;
+  return { uploadedAt: { $gte: new Date(batch.startTime), $lte: new Date(batch.endTime) } };
+};
+
+const logTransactionActivity = (req, action, details, meta = {}, level = 'info') => logActivity({
+  level,
+  action,
+  actor: req.user?.email || req.user?.name || 'system',
+  details,
+  ip: req.ip,
+  meta,
+});
+
+const latestUploadWins = async (analytics, dataViz = null) => {
+  const weeklyHistory = await loadWeeklyHistory();
+  const workbookLatestTime = new Date(dataViz?.latestDate || weeklyHistory.snapshots.at(-1)?.date || 0).getTime();
+  return shouldUseLatestUploadBatch(analytics, weeklyHistory.latestTotal, workbookLatestTime);
+};
+
 export const getTransactions = async (req, res, next) => {
   try {
     const filter = {};
@@ -158,6 +185,10 @@ export const getTransactions = async (req, res, next) => {
     if (req.query.receiverNames) filter.receiverName = { $in: String(req.query.receiverNames).split(',').map((item) => item.trim()).filter(Boolean) };
     if (req.query.receiver) filter.receiverName = parseRegex(req.query.receiver);
     if (req.query.sender) filter.senderName = parseRegex(req.query.sender);
+    if (req.query.includeAll !== 'true') {
+      const latestUploadFilter = await getLatestUploadFilter();
+      if (latestUploadFilter) Object.assign(filter, latestUploadFilter);
+    }
 
     const limit = Math.min(10000, Math.max(1, parseInt(req.query.limit, 10) || 10000));
     const rows = await IISTransaction.find(filter)
@@ -175,6 +206,10 @@ export const getTransactions = async (req, res, next) => {
 export const getReceiverGroups = async (_req, res, next) => {
   try {
     const dataViz = await loadDataVizMonitoringRows();
+    const analytics = await getCachedIisAnalytics();
+    if (await latestUploadWins(analytics, dataViz)) {
+      return res.json({ data: await getCachedReceiverGroups(), source: 'latest-upload', latestUploadBatch: analytics.latestUploadBatch });
+    }
     if (dataViz.rows?.length) return res.json({ data: buildWorkbookReceiverGroups(dataViz.rows), source: 'summary.xlsx' });
     return res.json({ data: await getCachedReceiverGroups() });
   } catch (error) {
@@ -201,6 +236,12 @@ export const matchReceiverToPersonnel = async (req, res, next) => {
       { $set: { receiverEmployee } },
     );
     invalidateIisDataCache();
+    logTransactionActivity(req, 'iis_transactions.receiver_match', `Matched ${receiverNames.length} receiver name${receiverNames.length === 1 ? '' : 's'} to ${receiverEmployee.name}.`, {
+      receiverNames,
+      employeeId,
+      matched: result.modifiedCount || 0,
+      matchedTotal: result.matchedCount || 0,
+    });
 
     return res.json({
       matched: result.modifiedCount || 0,
@@ -282,6 +323,12 @@ export const createRawTransaction = async (req, res, next) => {
       uploadedAt: req.body?.uploadedAt ? new Date(req.body.uploadedAt) : new Date(),
     });
     invalidateIisDataCache();
+    logTransactionActivity(req, 'iis_transactions.raw_create', `Created raw IIS transaction ${row.transactionNo || transactionKey}.`, {
+      transactionKey,
+      transactionNo: row.transactionNo,
+      receiverName: row.receiverName,
+      sourceFile: row.sourceFile,
+    });
     return res.status(201).json({ data: toPublicTransaction(row.toObject()) });
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ message: 'A raw transaction with this key already exists.' });
@@ -298,6 +345,12 @@ export const updateRawTransaction = async (req, res, next) => {
     ).lean();
     if (!row) return res.status(404).json({ message: 'Raw transaction was not found.' });
     invalidateIisDataCache();
+    logTransactionActivity(req, 'iis_transactions.raw_update', `Updated raw IIS transaction ${row.transactionNo || row.transactionKey}.`, {
+      transactionKey: row.transactionKey,
+      transactionNo: row.transactionNo,
+      receiverName: row.receiverName,
+      sourceFile: row.sourceFile,
+    });
     return res.json({ data: toPublicTransaction(row) });
   } catch (error) {
     return next(error);
@@ -309,6 +362,10 @@ export const deleteRawTransaction = async (req, res, next) => {
     const result = await IISTransaction.deleteOne(idFilter(cleanText(req.params.id)));
     if (!result.deletedCount) return res.status(404).json({ message: 'Raw transaction was not found.' });
     invalidateIisDataCache();
+    logTransactionActivity(req, 'iis_transactions.raw_delete', 'Deleted a raw IIS transaction row.', {
+      id: cleanText(req.params.id),
+      deleted: result.deletedCount,
+    }, 'warn');
     return res.json({ deleted: result.deletedCount });
   } catch (error) {
     return next(error);
@@ -330,6 +387,7 @@ export const updateMonitoringSource = async (req, res, next) => {
       return res.status(400).json({ message: 'mode must be either "excel" or "iis".' });
     }
     const config = await saveMonitoringSourceConfig({ mode, updatedBy: req.user?.email || req.user?.name || 'system' });
+    logTransactionActivity(req, 'iis_transactions.source_update', `Changed IIS monitoring source to ${mode}.`, { mode });
     return res.json(config);
   } catch (error) {
     return next(error);
@@ -374,6 +432,24 @@ export const importTransactions = async (req, res, next) => {
 
     const total = await IISTransaction.countDocuments();
     invalidateIisDataCache();
+    const uploadMeta = {
+      uploadSessionId: cleanText(req.get('x-upload-session-id')),
+      sourceFile: cleanText(req.get('x-upload-file-name')) || cleanText(validRows[0]?.sourceFile),
+      chunkIndex: Number(req.get('x-upload-chunk-index') || 0),
+      chunkCount: Number(req.get('x-upload-chunk-count') || 0),
+      expectedRows: Number(req.get('x-upload-total-rows') || rows.length),
+      parsed: rows.length,
+      validRows: validRows.length,
+      inserted,
+      updated,
+      skipped: Math.max(0, rows.length - inserted - updated),
+      collectionTotal: total,
+      uploadedAt: validRows[0]?.uploadedAt || null,
+    };
+    logTransactionActivity(req, 'iis_transactions.import_chunk', `Imported IIS transaction chunk ${uploadMeta.chunkIndex || '?'} of ${uploadMeta.chunkCount || '?'}.`, uploadMeta);
+    if (uploadMeta.chunkCount && uploadMeta.chunkIndex === uploadMeta.chunkCount) {
+      logTransactionActivity(req, 'iis_transactions.import_completed', `Completed IIS Excel upload with ${uploadMeta.expectedRows.toLocaleString()} parsed row${uploadMeta.expectedRows === 1 ? '' : 's'}.`, uploadMeta);
+    }
     return res.status(201).json({
       parsed: rows.length,
       inserted,
@@ -387,10 +463,13 @@ export const importTransactions = async (req, res, next) => {
   }
 };
 
-export const clearTransactions = async (_req, res, next) => {
+export const clearTransactions = async (req, res, next) => {
   try {
     const result = await IISTransaction.deleteMany({});
     invalidateIisDataCache();
+    logTransactionActivity(req, 'iis_transactions.clear', `Cleared ${Number(result.deletedCount || 0).toLocaleString()} IIS transaction row${result.deletedCount === 1 ? '' : 's'}.`, {
+      deleted: result.deletedCount || 0,
+    }, 'warn');
     return res.json({ deleted: result.deletedCount || 0, message: 'IIS transaction data cleared.' });
   } catch (error) {
     return next(error);
@@ -400,8 +479,15 @@ export const clearTransactions = async (_req, res, next) => {
 export const getTransactionMonitoringSummary = async (_req, res, next) => {
   try {
     const dataViz = await loadDataVizMonitoringRows();
-    if (dataViz.rows?.length) return res.json({ data: dataViz.rows });
     const analytics = await getCachedIisAnalytics();
+    if (await latestUploadWins(analytics, dataViz)) {
+      return res.json({
+        data: mergeMonitoringRowsWithUploadBatch(dataViz.rows || [], analytics.monitoringRows || [], analytics.latestUploadBatch),
+        source: 'latest-upload',
+        latestUploadBatch: analytics.latestUploadBatch,
+      });
+    }
+    if (dataViz.rows?.length) return res.json({ data: dataViz.rows, source: 'summary.xlsx' });
     return res.json({ data: analytics.monitoringRows });
   } catch (error) {
     return next(error);

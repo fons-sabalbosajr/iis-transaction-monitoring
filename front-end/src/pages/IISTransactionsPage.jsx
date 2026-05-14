@@ -64,7 +64,7 @@ let _txCache = null;
 let _txGroupCache = null;
 let _txPersonnelCache = null;
 let _txRequest = null;
-const TX_GROUP_CACHE_KEY = 'embr3.iisTransactions.receiverGroups.v2';
+const TX_GROUP_CACHE_KEY = 'embr3.iisTransactions.receiverGroups.v4';
 
 const loadSessionTxGroupCache = () => {
   if (_txGroupCache) return _txGroupCache;

@@ -6,6 +6,7 @@ import {
   findPersonnelMatch,
   normalizePersonKey,
   parseIisDateTime,
+  selectLatestUploadBatch,
 } from '../utils/iisTransactionAnalytics.js';
 
 const CACHE_TTL_MS = 60 * 1000;
@@ -141,7 +142,8 @@ export const getCachedIisAnalytics = async () => {
 export const getCachedReceiverGroups = async () => {
   if (isFresh(receiverGroupsCache)) return receiverGroupsCache.value;
   const { transactions, personnel } = await getBaseData();
-  const value = buildReceiverGroups(transactions, personnel);
+  const latestBatch = selectLatestUploadBatch(transactions);
+  const value = buildReceiverGroups(latestBatch.rows.length ? latestBatch.rows : transactions, personnel);
   receiverGroupsCache = { value, createdAt: Date.now() };
   return value;
 };

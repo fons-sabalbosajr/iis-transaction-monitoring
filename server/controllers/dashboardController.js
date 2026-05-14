@@ -1,5 +1,6 @@
 import { getCachedIisAnalytics } from '../services/iisDataCacheService.js';
 import { loadDataVizMonitoringRows, loadUnitHistory, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
+import { formatUtcDateLabel, mergeMonitoringRowsWithUploadBatch, shouldUseLatestUploadBatch, toDateKey } from '../utils/iisTransactionAnalytics.js';
 import { normalizeSection } from '../utils/sectionAliases.js';
 import { logActivity } from '../models/Log.js';
 
@@ -25,6 +26,34 @@ const mergeNormalizedSections = (sections = {}) => {
   return merged;
 };
 
+const workbookTrend = (monthlyTotals = [], uploadBatch = null) => {
+  const points = monthlyTotals.map(({ key, total }) => {
+    const date = new Date(`${key}-01T00:00:00Z`);
+    return {
+      key,
+      label: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+      shortLabel: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
+      count: total,
+      cumulative: total,
+    };
+  });
+
+  if (!uploadBatch?.endTime) return points;
+  const key = toDateKey(uploadBatch.endTime).slice(0, 7);
+  const date = new Date(`${key}-01T00:00:00Z`);
+  const uploadPoint = {
+    key,
+    label: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+    shortLabel: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
+    count: uploadBatch.count,
+    cumulative: uploadBatch.count,
+  };
+  const existingIndex = points.findIndex((point) => point.key === key);
+  if (existingIndex >= 0) points[existingIndex] = uploadPoint;
+  else points.push(uploadPoint);
+  return points.sort((left, right) => left.key.localeCompare(right.key));
+};
+
 const buildDashboardAnalyticsPayload = async () => {
   const [analytics, weeklyHistory, unitHistory, dataViz] = await Promise.all([
     getCachedIisAnalytics(),
@@ -35,18 +64,21 @@ const buildDashboardAnalyticsPayload = async () => {
   const workbookRows = dataViz.rows || [];
   const useWorkbook = workbookRows.length > 0 && weeklyHistory.snapshots.length > 0;
   const latestWeekly = weeklyHistory.snapshots[weeklyHistory.snapshots.length - 1] || null;
+  const workbookLatestTime = new Date(dataViz.latestDate || latestWeekly?.date || 0).getTime();
+  const useUploadBatch = shouldUseLatestUploadBatch(analytics, weeklyHistory.latestTotal, workbookLatestTime);
+  const uploadBatch = analytics.latestUploadBatch || null;
   const latestUnit = unitHistory.snapshots.find((point) => point.key === dataViz.latestKey)
     || unitHistory.snapshots[unitHistory.snapshots.length - 1]
     || null;
-  const totalTransactions = useWorkbook ? weeklyHistory.latestTotal : analytics.totalTransactions;
-  const previousTotalTransactions = useWorkbook ? weeklyHistory.previousTotal : analytics.previousTotalTransactions || 0;
-  const rawUnitTrend = useWorkbook ? unitHistory.snapshots : analytics.unitTrend;
+  const totalTransactions = useUploadBatch ? uploadBatch.count : (useWorkbook ? weeklyHistory.latestTotal : analytics.totalTransactions);
+  const previousTotalTransactions = useUploadBatch && useWorkbook ? weeklyHistory.latestTotal : (useWorkbook ? weeklyHistory.previousTotal : analytics.previousTotalTransactions || 0);
+  const rawUnitTrend = useUploadBatch ? analytics.unitTrend : (useWorkbook ? unitHistory.snapshots : analytics.unitTrend);
   const unitTrend = rawUnitTrend.map((point) => ({
     ...point,
     sections: mergeNormalizedSections(point.sections),
   }));
   const sectionMap = new Map();
-  const sectionSource = useWorkbook && latestUnit
+  const sectionSource = !useUploadBatch && useWorkbook && latestUnit
     ? Object.entries(latestUnit.sections || {}).map(([section, count]) => ({ section, count, latest: latestUnit.key }))
     : analytics.transactionSections;
   sectionSource.forEach((row) => {
@@ -60,28 +92,24 @@ const buildDashboardAnalyticsPayload = async () => {
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count);
   const trend = useWorkbook
-    ? weeklyHistory.monthlyTotals.map(({ key, total }) => {
-        const date = new Date(`${key}-01T00:00:00Z`);
-        return {
-          key,
-          label: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
-          shortLabel: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
-          count: total,
-          cumulative: total,
-        };
-      })
+    ? workbookTrend(weeklyHistory.monthlyTotals, useUploadBatch ? uploadBatch : null)
     : analytics.monthlyTrend || [];
+  const monitoringRows = useUploadBatch
+    ? mergeMonitoringRowsWithUploadBatch(workbookRows, analytics.monitoringRows || [], uploadBatch)
+    : (useWorkbook ? workbookRows : analytics.monitoringRows || []);
+  const uploadBatchDate = uploadBatch?.endTime ? new Date(uploadBatch.endTime).toISOString() : null;
 
   return {
-    monitoringRows: useWorkbook ? workbookRows : analytics.monitoringRows || [],
+    monitoringRows,
     transactionSummary: {
       totalTransactions,
       previousTotalTransactions,
       latestUploadCount: totalTransactions,
-      latestTime: useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime,
-      latestDataTime: useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime,
-      currentWindow: useWorkbook ? { key: dataViz.latestKey, date: dataViz.latestDate, total: totalTransactions } : analytics.currentWindow || null,
-      previousWindow: useWorkbook ? { key: dataViz.previousKey, date: dataViz.previousDate, total: previousTotalTransactions } : analytics.previousWindow || null,
+      latestTime: useUploadBatch ? uploadBatch.endTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime),
+      latestDataTime: useUploadBatch ? uploadBatch.endTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime),
+      currentWindow: useUploadBatch ? { key: toDateKey(uploadBatch.endTime), date: uploadBatchDate, label: formatUtcDateLabel(uploadBatch.endTime), total: totalTransactions, source: 'latest-upload' } : (useWorkbook ? { key: dataViz.latestKey, date: dataViz.latestDate, total: totalTransactions } : analytics.currentWindow || null),
+      previousWindow: useUploadBatch && useWorkbook ? { key: dataViz.latestKey, date: dataViz.latestDate, total: previousTotalTransactions, source: 'summary.xlsx' } : (useWorkbook ? { key: dataViz.previousKey, date: dataViz.previousDate, total: previousTotalTransactions } : analytics.previousWindow || null),
+      latestUploadBatch: useUploadBatch ? uploadBatch : null,
       trend,
       unitTrend,
       transactionSections,

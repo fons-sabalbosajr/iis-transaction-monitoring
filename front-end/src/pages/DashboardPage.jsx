@@ -470,8 +470,8 @@ const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
 let _dashboardCache = {};
 let _dashboardRequest = {};
 const DASHBOARD_REFRESH_MS = 10000;
-const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v2";
-const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v2";
+const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v4";
+const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v4";
 
 const dashboardModeKey = (publicMode) => (publicMode ? "public" : "private");
 const dashboardCacheStorageKey = (publicMode) => (publicMode ? DASHBOARD_PUBLIC_CACHE_KEY : DASHBOARD_CACHE_KEY);
@@ -950,7 +950,7 @@ function PendingPersonnelModal({ data, open, onClose }) {
       open={open}
       onCancel={onClose}
       footer={<Button onClick={onClose}>Close</Button>}
-      width={1180}
+      width={1600}
       className="pending-personnel-modal responsive-data-modal"
       destroyOnClose
     >

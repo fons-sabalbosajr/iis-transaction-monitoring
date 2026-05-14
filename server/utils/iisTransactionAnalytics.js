@@ -7,6 +7,8 @@ export const TRANSACTION_ANALYTICS_FIELDS = [
 ].join(' ');
 
 const MS_PER_DAY = 86400000;
+const UPLOAD_WAVE_MAX_GAP_MS = 2 * 60 * 60 * 1000;
+const MIN_UPLOAD_BATCH_BASELINE_RATIO = 0.85;
 const MONTHLY_TREND_START_TIME = Date.UTC(2025, 9, 1);
 const MONTHLY_TREND_START_KEY = '2025-10';
 const EXCLUDED_WEEK_END_KEYS = new Set(['2026-04-02', '2026-04-09']);
@@ -120,6 +122,73 @@ export const toDateKey = (time) => new Date(time).toISOString().slice(0, 10);
 export const formatUtcDateLabel = (time) =>
   new Date(time).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC' });
 
+export const selectLatestUploadBatch = (transactions = [], maxGapMs = UPLOAD_WAVE_MAX_GAP_MS) => {
+  const uploadTimes = [...new Set(transactions
+    .map((transaction) => transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0)
+    .filter(Boolean))]
+    .sort((left, right) => right - left);
+
+  if (uploadTimes.length === 0) return { rows: transactions, count: transactions.length, startTime: 0, endTime: 0, maxGapMs };
+
+  const endTime = uploadTimes[0];
+  let startTime = endTime;
+  for (let index = 1; index < uploadTimes.length; index += 1) {
+    const currentTime = uploadTimes[index];
+    const previousNewerTime = uploadTimes[index - 1];
+    if (previousNewerTime - currentTime > maxGapMs) break;
+    startTime = currentTime;
+  }
+
+  const rows = transactions.filter((transaction) => {
+    const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
+    return uploadTime >= startTime && uploadTime <= endTime;
+  });
+
+  return { rows, count: rows.length, startTime, endTime, maxGapMs };
+};
+
+export const shouldUseLatestUploadBatch = (analytics = {}, baselineTotal = 0, baselineTime = 0) => {
+  const batch = analytics.latestUploadBatch || {};
+  if (!batch.count || !batch.endTime) return false;
+  if (baselineTime && batch.endTime <= baselineTime) return false;
+  if (!baselineTotal) return true;
+  return batch.count >= baselineTotal * MIN_UPLOAD_BATCH_BASELINE_RATIO;
+};
+
+export const mergeMonitoringRowsWithUploadBatch = (previousRows = [], currentRows = [], batch = {}) => {
+  const batchDate = batch.endTime ? new Date(batch.endTime).toISOString() : new Date().toISOString();
+  const batchLabel = batch.endTime ? formatUtcDateLabel(batch.endTime) : formatUtcDateLabel(Date.now());
+  const currentByKey = new Map(currentRows.map((row) => [row.summaryKey || normalizePersonKey(row.employeeName), row]));
+  const previousByKey = new Map(previousRows.map((row) => [row.summaryKey || normalizePersonKey(row.employeeName), row]));
+  const keys = new Set([...currentByKey.keys(), ...previousByKey.keys()]);
+
+  return [...keys].map((key) => {
+    const current = currentByKey.get(key) || null;
+    const previous = previousByKey.get(key) || null;
+    const latestPendingCount = Number(current?.latestPendingCount || 0);
+    const pendingHistory = (previous?.pendingHistory || [])
+      .filter((entry) => entry?.date && toDateKey(new Date(entry.date).getTime()) !== toDateKey(new Date(batchDate).getTime()))
+      .concat([{ date: batchDate, label: batchLabel, count: latestPendingCount }]);
+
+    return {
+      summaryKey: key,
+      embId: current?.embId || previous?.embId || '',
+      employeeName: current?.employeeName || previous?.employeeName || 'Unassigned Receiver',
+      employeeType: current?.employeeType || previous?.employeeType || '',
+      division: current?.division || previous?.division || 'Unassigned',
+      section: current?.section || previous?.section || 'Unassigned',
+      status: current?.status || previous?.status || '',
+      matchedPersonnel: Boolean(current?.matchedPersonnel || previous?.matchedPersonnel),
+      pendingHistory,
+      latestPendingDate: batchDate,
+      latestPendingLabel: batchLabel,
+      latestPendingCount,
+      averageDaysFromLastActed: latestPendingCount ? Number(current?.averageDaysFromLastActed || 0) : 0,
+      previousPendingCount: Number(previous?.latestPendingCount || 0),
+    };
+  }).sort((left, right) => right.latestPendingCount - left.latestPendingCount || left.employeeName.localeCompare(right.employeeName));
+};
+
 const addUtcDays = (time, days) => time + (days * MS_PER_DAY);
 
 const isWithinDateWindow = (time, start, end) => time >= start && time <= end;
@@ -212,11 +281,15 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   let earliestDataTime = 0;
   let latestDataTime = 0;
   let latestUploadTime = 0;
+  const latestUploadBatch = selectLatestUploadBatch(transactions);
+  const scopedTransactions = latestUploadBatch.rows.length ? latestUploadBatch.rows : transactions;
   const allPreparedRows = [];
 
-  transactions.forEach((transaction) => {
-    const dataTime = parseIisDateTime(transaction.dateLastActed);
+  scopedTransactions.forEach((transaction) => {
     const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
+    const uploadDate = uploadTime ? new Date(uploadTime) : null;
+    const uploadDataTime = uploadDate ? Date.UTC(uploadDate.getUTCFullYear(), uploadDate.getUTCMonth(), uploadDate.getUTCDate()) : 0;
+    const dataTime = parseIisDateTime(transaction.dateLastActed || transaction.dateStarted) || uploadDataTime;
     latestUploadTime = uploadTime > latestUploadTime ? uploadTime : latestUploadTime;
 
     if (!dataTime) return;
@@ -350,8 +423,15 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     totalTransactions: currentWindow?.total || 0,
     previousTotalTransactions: previousWindow?.total || 0,
     allTransactionCount: transactions.length,
+    scopedTransactionCount: scopedTransactions.length,
     latestDataTime,
     latestUploadTime,
+    latestUploadBatch: {
+      count: latestUploadBatch.count,
+      startTime: latestUploadBatch.startTime,
+      endTime: latestUploadBatch.endTime,
+      maxGapMs: latestUploadBatch.maxGapMs,
+    },
     latestDataCount: currentWindow?.total || 0,
     currentWindow,
     previousWindow,
