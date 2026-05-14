@@ -8,16 +8,15 @@ import {
   DatabaseOutlined,
   DownloadOutlined,
   ExpandAltOutlined,
+  EyeOutlined,
   FieldTimeOutlined,
   FilterOutlined,
   LineChartOutlined,
   MailOutlined,
   PauseOutlined,
-  QuestionCircleOutlined,
   ReloadOutlined,
   RiseOutlined,
   SafetyCertificateOutlined,
-  SendOutlined,
   StarOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
@@ -28,6 +27,7 @@ import {
   Button,
   Card,
   Empty,
+  Input,
   Modal,
   Select,
   Skeleton,
@@ -653,16 +653,21 @@ function RiskDistributionChart({ data }) {
   );
 }
 
-function TopPendingPersonnel({ data }) {
+function PendingPersonnelTable({
+  data,
+  limit = 6,
+  pagination = false,
+  emptyDescription = "No pending personnel for the selected filters",
+}) {
   const rows = data
     .filter((row) => row.current > 0)
     .sort((left, right) => right.current - left.current)
-    .slice(0, 6);
+    .slice(0, limit || undefined);
   if (!rows.length)
     return (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description="No pending personnel for the selected filters"
+        description={emptyDescription}
       />
     );
 
@@ -734,7 +739,7 @@ function TopPendingPersonnel({ data }) {
     <Table
       className="dashboard-top-personnel-table iis-monitoring-table"
       dataSource={rows}
-      pagination={false}
+      pagination={pagination}
       rowKey="key"
       size="small"
       bordered
@@ -758,6 +763,28 @@ function TopPendingPersonnel({ data }) {
                 <Text type="secondary">{row.division}</Text>
               </div>
             </div>
+          ),
+        },
+        {
+          title: "Current",
+          dataIndex: "current",
+          key: "current",
+          align: "center",
+          fixed: "left",
+          width: 82,
+          render: (value) => (
+            <Badge
+              count={formatNumber(value)}
+              overflowCount={Number.MAX_SAFE_INTEGER}
+              style={{
+                backgroundColor:
+                  toNumber(value) > 20
+                    ? "#e11d48"
+                    : toNumber(value) > 5
+                      ? "#f59e0b"
+                      : "#10b981",
+              }}
+            />
           ),
         },
         {
@@ -802,6 +829,190 @@ function TopPendingPersonnel({ data }) {
         },
       ]}
     />
+  );
+}
+
+function buildPendingPersonnelCsvRows(rows) {
+  const dateKeys = [
+    ...new Set(
+      rows.flatMap((row) =>
+        row.history.map((entry) => new Date(entry.date).toISOString().slice(0, 10)),
+      ),
+    ),
+  ].sort();
+
+  return rows.map((row) => {
+    const historyMap = new Map(
+      row.history.map((entry) => [
+        new Date(entry.date).toISOString().slice(0, 10),
+        entry.count,
+      ]),
+    );
+    return {
+      "Employee Name": row.employeeName,
+      Division: row.division,
+      Section: row.section,
+      "Risk Level": riskLabel(getRiskBand(row.current)),
+      "Current Pending IIS": row.current,
+      "Previous Pending IIS": row.previous,
+      Change: row.current - row.previous,
+      "Latest Pending Date": formatDate(row.latestDate),
+      "Avg Days Acted Upon": row.averageDays.toFixed(2),
+      ...Object.fromEntries(
+        dateKeys.map((dateKey) => [
+          `Pending ${formatTrendDate(new Date(dateKey))}`,
+          historyMap.get(dateKey) ?? "",
+        ]),
+      ),
+    };
+  });
+}
+
+function PendingPersonnelModal({ data, open, onClose }) {
+  const [search, setSearch] = useState("");
+  const [division, setDivision] = useState("all");
+  const [section, setSection] = useState("all");
+  const [risk, setRisk] = useState("all");
+
+  const pendingRows = useMemo(
+    () =>
+      data
+        .filter((row) => row.current > 0)
+        .sort((left, right) => right.current - left.current),
+    [data],
+  );
+
+  const divisionOptions = useMemo(
+    () => [
+      { value: "all", label: "All Divisions" },
+      ...DIVISIONS.filter((item) =>
+        pendingRows.some((row) => row.divisionCode === item.code),
+      ).map((item) => ({ value: item.code, label: item.code })),
+    ],
+    [pendingRows],
+  );
+
+  const sectionOptions = useMemo(
+    () => [
+      { value: "all", label: "All Sections" },
+      ...[...new Set(pendingRows.map((row) => row.section).filter(Boolean))]
+        .sort()
+        .map((item) => ({ value: item, label: item })),
+    ],
+    [pendingRows],
+  );
+
+  const riskOptions = useMemo(
+    () => [
+      { value: "all", label: "All Pending Levels" },
+      ...RISK_OPTIONS.filter(
+        (item) =>
+          item.value !== "all" &&
+          item.value !== "none" &&
+          pendingRows.some((row) => getRiskBand(row.current) === item.value),
+      ),
+    ],
+    [pendingRows],
+  );
+
+  const filteredRows = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return pendingRows.filter((row) => {
+      if (division !== "all" && row.divisionCode !== division) return false;
+      if (section !== "all" && row.section !== section) return false;
+      if (risk !== "all" && getRiskBand(row.current) !== risk) return false;
+      if (!query) return true;
+      return [row.employeeName, row.division, row.section]
+        .join(" ")
+        .toLowerCase()
+        .includes(query);
+    });
+  }, [division, pendingRows, risk, search, section]);
+
+  const handleExport = () => {
+    if (!filteredRows.length) return;
+    downloadCsv(
+      buildPendingPersonnelCsvRows(filteredRows),
+      `iis-pending-personnel-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`,
+    );
+  };
+
+  const resetFilters = () => {
+    setSearch("");
+    setDivision("all");
+    setSection("all");
+    setRisk("all");
+  };
+
+  return (
+    <Modal
+      title="All Pending Personnel"
+      open={open}
+      onCancel={onClose}
+      footer={<Button onClick={onClose}>Close</Button>}
+      width={1180}
+      className="pending-personnel-modal responsive-data-modal"
+      destroyOnClose
+    >
+      <div className="pending-personnel-toolbar">
+        <Input.Search
+          allowClear
+          className="pp-search"
+          placeholder="Search by name, division, or section..."
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        <Select
+          className="pp-select"
+          value={division}
+          options={divisionOptions}
+          onChange={setDivision}
+          placeholder="Division"
+        />
+        <Select
+          className="pp-select"
+          value={section}
+          options={sectionOptions}
+          onChange={setSection}
+          placeholder="Section"
+          showSearch
+        />
+        <Select
+          className="pp-select"
+          value={risk}
+          options={riskOptions}
+          onChange={setRisk}
+          placeholder="Risk Level"
+        />
+        <div className="pp-actions">
+          <Button icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
+          <Button
+            disabled={!filteredRows.length}
+            icon={<DownloadOutlined />}
+            onClick={handleExport}
+            type="primary"
+          >
+            Export CSV
+          </Button>
+        </div>
+      </div>
+      <div className="pending-personnel-summary-row">
+        <Text type="secondary">
+          Showing {formatNumber(filteredRows.length)} of {formatNumber(pendingRows.length)} pending personnel
+        </Text>
+      </div>
+      <PendingPersonnelTable
+        data={filteredRows}
+        emptyDescription="No pending personnel match the selected filters"
+        limit={0}
+        pagination={{
+          defaultPageSize: 10,
+          pageSizeOptions: ["10", "20", "50", "100"],
+          showSizeChanger: true,
+          showTotal: (total, range) => `${range[0]}-${range[1]} of ${total}`,
+        }}
+      />
+    </Modal>
   );
 }
 
@@ -1349,6 +1560,7 @@ export default function DashboardPage({ publicMode = false }) {
   const [error, setError] = useState("");
   const [detail, setDetail] = useState(null);
   const [chartModal, setChartModal] = useState(null);
+  const [pendingPersonnelOpen, setPendingPersonnelOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [filters, setFilters] = useState({
     division: "all",
@@ -1471,7 +1683,6 @@ export default function DashboardPage({ publicMode = false }) {
   }, [loadDashboard]);
 
   useEffect(() => {
-    if (publicMode) return undefined;
     const refresh = () => {
       loadDashboard({ forceRefresh: true, silent: true });
     };
@@ -1495,7 +1706,7 @@ export default function DashboardPage({ publicMode = false }) {
       window.removeEventListener("online", refreshIfVisible);
       document.removeEventListener("visibilitychange", refreshIfVisible);
     };
-  }, [loadDashboard, publicMode]);
+  }, [loadDashboard]);
 
   const analytics = useMemo(() => {
     const allMonitoringDetails = dashboardData.monitoringRows
@@ -1795,15 +2006,31 @@ export default function DashboardPage({ publicMode = false }) {
     })),
   ];
 
+  const buildPersonnelSummaryCsvRows = () =>
+    [...analytics.allMonitoringDetails]
+      .sort((a, b) => b.current - a.current)
+      .map((row) => ({
+        "Employee Name": row.employeeName,
+        Division: row.division,
+        Section: row.section,
+        "IIS Count (Current)": row.current,
+        "IIS Count (Previous)": row.previous,
+        Change: row.current - row.previous,
+        "Avg Days Acted Upon": row.averageDays.toFixed(2),
+      }));
+
   const handleExportCsv = () => {
-    const rows = buildDashboardCsvRows();
+    const rows = publicMode ? buildPersonnelSummaryCsvRows() : buildDashboardCsvRows();
     if (!rows.length) {
       messageApi.warning("No dashboard data is available for export yet.");
       return;
     }
-    downloadCsv(rows, `iis-dashboard-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`);
-    logDashboardAction("export_csv", publicMode ? "Public dashboard CSV exported" : "Dashboard CSV exported", { rowCount: rows.length });
-    messageApi.success("Dashboard CSV exported.");
+    const filename = publicMode
+      ? `iis-personnel-summary-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`
+      : `iis-dashboard-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
+    downloadCsv(rows, filename);
+    logDashboardAction("export_csv", publicMode ? "Public dashboard personnel CSV exported" : "Dashboard CSV exported", { rowCount: rows.length });
+    messageApi.success("CSV exported.");
   };
 
   const handleShareEmail = () => {
@@ -1812,11 +2039,6 @@ export default function DashboardPage({ publicMode = false }) {
     const body = encodeURIComponent(`Please review the public IIS monitoring dashboard: ${publicUrl}`);
     logDashboardAction("share_email", publicMode ? "Public dashboard email share opened" : "Dashboard email share opened", { targetUrl: publicUrl });
     window.location.href = `mailto:?subject=${subject}&body=${body}`;
-  };
-
-  const handleRequestAccess = () => {
-    logDashboardAction("request_access", "Public dashboard access request started");
-    navigate("/signup");
   };
 
   const openDashboardTour = useCallback(() => {
@@ -1861,11 +2083,6 @@ export default function DashboardPage({ publicMode = false }) {
       title: "Share and Export",
       description: "Share the public link by email or export the current dashboard dataset as CSV.",
       target: () => document.querySelector('[data-dashboard-tour="actions"]'),
-    },
-    publicMode && {
-      title: "Request Access",
-      description: "Send an access request when you need the secured workspace and full IIS tools.",
-      target: () => document.querySelector('[data-dashboard-tour="request"]'),
     },
   ].filter(Boolean);
 
@@ -1928,21 +2145,6 @@ export default function DashboardPage({ publicMode = false }) {
             />
           </div>
           <Space size={6} wrap className="dashboard-header-action-bar" data-dashboard-tour="actions">
-            {publicMode && (
-              <Button
-                data-dashboard-tour="request"
-                type="primary"
-                icon={<SendOutlined />}
-                onClick={handleRequestAccess}
-              >
-                Send Request
-              </Button>
-            )}
-            <Tooltip title="Start dashboard tour">
-              <Button icon={<QuestionCircleOutlined />} onClick={openDashboardTour}>
-                Tour
-              </Button>
-            </Tooltip>
             <Tooltip title="Share public dashboard link via email">
               <Button icon={<MailOutlined />} onClick={handleShareEmail}>
                 Share
@@ -2198,24 +2400,36 @@ export default function DashboardPage({ publicMode = false }) {
               </Space>
             }
             extra={
-              publicMode ? (
-                <Tag color="blue" style={{ margin: 0 }}>Public Summary</Tag>
-              ) : (
-                <Button
-                  size="small"
-                  type="link"
-                  style={{ fontSize: 11, padding: 0 }}
-                  onClick={() => navigate("/iis-monitoring")}
-                >
-                  See More →
-                </Button>
-              )
+              <Space size={6}>
+                {publicMode ? (
+                  <Tag color="blue" style={{ margin: 0 }}>Public Summary</Tag>
+                ) : (
+                  <Button
+                    size="small"
+                    type="link"
+                    style={{ fontSize: 11, padding: 0 }}
+                    onClick={() => navigate("/iis-monitoring")}
+                  >
+                    See More →
+                  </Button>
+                )}
+                <Tooltip title="View all pending personnel">
+                  <Button
+                    aria-label="View all pending personnel"
+                    disabled={!analytics.monitoringDetails.some((row) => row.current > 0)}
+                    icon={<EyeOutlined />}
+                    onClick={() => setPendingPersonnelOpen(true)}
+                    size="small"
+                    type="text"
+                  />
+                </Tooltip>
+              </Space>
             }
           >
             {loading && !analytics.monitoringDetails.length ? (
               <Skeleton active paragraph={{ rows: 5 }} />
             ) : (
-              <TopPendingPersonnel data={analytics.monitoringDetails} />
+              <PendingPersonnelTable data={analytics.monitoringDetails} />
             )}
           </Card>
         </div>
@@ -2275,6 +2489,12 @@ export default function DashboardPage({ publicMode = false }) {
           </Card>
         </div>
       </div>
+
+      <PendingPersonnelModal
+        data={analytics.monitoringDetails}
+        open={pendingPersonnelOpen}
+        onClose={() => setPendingPersonnelOpen(false)}
+      />
 
       <Modal
         title={null}

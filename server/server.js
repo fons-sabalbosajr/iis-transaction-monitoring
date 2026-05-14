@@ -8,7 +8,6 @@ const startServer = async () => {
     await connectDb();
 
     app.listen(env.port, env.host, () => {
-      console.log(`EMBR3 IIS Monitoring API running at http://${env.host}:${env.port}`);
       testHrpmsOnStartup(); // fire-and-forget startup health check
     });
   } catch (error) {

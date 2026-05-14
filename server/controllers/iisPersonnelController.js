@@ -244,7 +244,6 @@ export const testHrpmsOnStartup = async () => {
     const cfg = await getHrpmsConfig();
     if (!cfg.uri) {
       hrpmsHealth = { ok: false, message: 'MONGO_URI_HRPMS is not configured', testedAt: new Date().toISOString() };
-      console.warn('[HRPMS] Startup check skipped: URI not set');
       return;
     }
     conn = await mongoose.createConnection(cfg.uri, { serverSelectionTimeoutMS: 6000 }).asPromise();
@@ -252,11 +251,9 @@ export const testHrpmsOnStartup = async () => {
     const dbName = conn.name;
     await conn.close();
     hrpmsHealth = { ok: true, message: `Connected to ${dbName}`, testedAt: new Date().toISOString() };
-    console.log('[HRPMS] Startup check OK —', dbName);
   } catch (err) {
     if (conn) await conn.close().catch(() => {});
     hrpmsHealth = { ok: false, message: err.message, testedAt: new Date().toISOString() };
-    console.warn('[HRPMS] Startup check FAILED —', err.message);
   }
 };
 
