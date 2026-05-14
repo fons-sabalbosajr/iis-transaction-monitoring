@@ -10,6 +10,7 @@ const cookieOptions = {
   httpOnly: true,
   secure: env.cookieSecure,
   sameSite: env.cookieSecure ? 'none' : 'lax',
+  path: env.cookiePath,
   maxAge: 7 * 24 * 60 * 60 * 1000
 };
 

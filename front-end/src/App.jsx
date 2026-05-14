@@ -37,9 +37,11 @@ const AccessRoute = ({ feature, children }) => {
   return hasAccess(user, feature) ? children : <Navigate to="/" replace />;
 };
 
+const routerBasename = import.meta.env.BASE_URL.replace(/\/$/, '') || '/';
+
 export default function App() {
   return (
-    <Router>
+    <Router basename={routerBasename}>
       <Routes>
         {/* Guest routes */}
         <Route path="/login" element={<GuestRoute><AuthPage mode="login" /></GuestRoute>} />
