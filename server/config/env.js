@@ -19,6 +19,8 @@ export const env = {
   jwtExpiresIn:       process.env.JWT_EXPIRES_IN || '7d',
   cookieSecure:       process.env.COOKIE_SECURE === 'true',
   cookiePath:         process.env.COOKIE_PATH || '/',
+  generalRateLimit:   Number(process.env.GENERAL_RATE_LIMIT || 2000),
+  authRateLimit:      Number(process.env.AUTH_RATE_LIMIT || 100),
   resetTokenMinutes:  Number(process.env.RESET_TOKEN_MINUTES || 15),
   emailHost:          process.env.EMAIL_HOST,
   emailAppPassword:   process.env.EMAIL_APP_PASSWORD,

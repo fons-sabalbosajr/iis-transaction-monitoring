@@ -12,3 +12,4 @@ pnpm-debug.log*
 Thumbs.db
 .vscode/
 coverage/
+docs/

@@ -31,7 +31,8 @@ app.use(cookieParser());
 app.use(
   rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 300,
+    limit: env.generalRateLimit,
+    skip: (req) => req.path === '/api/health',
     standardHeaders: true,
     legacyHeaders: false
   })
