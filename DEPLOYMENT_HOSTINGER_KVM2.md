@@ -350,3 +350,27 @@ Application checks:
 - Keep `client_max_body_size 80m` aligned with the API upload limit.
 - Run `apt update && apt upgrade -y` regularly and reboot when Ubuntu requires it.
 - Use PM2 logs for app errors, not browser-exposed debug output.
+
+## 12. Update App on VPS Terminal
+
+cd /var/www/embr3-iis-monitoring
+
+git fetch origin
+git pull --ff-only origin main
+
+cd /var/www/embr3-iis-monitoring/server
+npm install
+npm run check
+
+cd /var/www/embr3-iis-monitoring/front-end
+npm install
+npm run build
+
+pm2 restart embr3-iis-api --update-env
+
+nginx -t
+systemctl reload nginx
+
+pm2 status
+curl -I http://127.0.0.1:5000/api/health
+curl -I http://72.61.125.232
