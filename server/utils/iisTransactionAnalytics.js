@@ -9,6 +9,7 @@ export const TRANSACTION_ANALYTICS_FIELDS = [
 const MS_PER_DAY = 86400000;
 const UPLOAD_WAVE_MAX_GAP_MS = 2 * 60 * 60 * 1000;
 const MIN_UPLOAD_BATCH_BASELINE_RATIO = 0.85;
+const PARTIAL_UPLOAD_WINDOW_RATIO = 0.5;
 const MONTHLY_TREND_START_TIME = Date.UTC(2025, 9, 1);
 const MONTHLY_TREND_START_KEY = '2025-10';
 const EXCLUDED_WEEK_END_KEYS = new Set(['2026-04-02', '2026-04-09']);
@@ -23,6 +24,65 @@ const normalizeIdentity = (value = '') => normalizePersonKey(value).replace(/\s+
 const toNumber = (value) => {
   const number = Number(value);
   return Number.isFinite(number) ? number : 0;
+};
+
+const rowPersonKey = (row = {}) => row.summaryKey || normalizePersonKey(row.employeeName || row.receiverName);
+
+const mergeRowsByPersonKey = (rows = []) => {
+  const map = new Map();
+  rows.forEach((row) => {
+    const key = rowPersonKey(row);
+    if (!key) return;
+    if (!map.has(key)) {
+      map.set(key, {
+        ...row,
+        summaryKey: key,
+        pendingHistory: [],
+        latestPendingCount: 0,
+        previousPendingCount: 0,
+      });
+    }
+    const target = map.get(key);
+    target.embId ||= row.embId || '';
+    target.employeeName = target.employeeName || row.employeeName || row.receiverName || 'Unassigned Receiver';
+    target.employeeType ||= row.employeeType || '';
+    target.division = target.division && target.division !== 'Unassigned' ? target.division : row.division || target.division;
+    target.section = target.section && target.section !== 'Unassigned' ? target.section : row.section || target.section;
+    target.status ||= row.status || '';
+    target.matchedPersonnel = Boolean(target.matchedPersonnel || row.matchedPersonnel);
+    target.averageDaysFromLastActed = Math.max(toNumber(target.averageDaysFromLastActed), toNumber(row.averageDaysFromLastActed));
+    target.pendingHistory.push(...(Array.isArray(row.pendingHistory) ? row.pendingHistory : []));
+  });
+
+  return [...map.values()].map((row) => {
+    const historyByDate = new Map();
+    row.pendingHistory.forEach((entry) => {
+      if (!entry?.date) return;
+      const time = new Date(entry.date).getTime();
+      if (!time || Number.isNaN(time)) return;
+      const key = toDateKey(time);
+      const count = Number(entry.count || 0);
+      const current = historyByDate.get(key);
+      if (current && Number(current.count || 0) >= count) return;
+      historyByDate.set(key, {
+        date: new Date(time).toISOString(),
+        label: entry.label || formatUtcDateLabel(time),
+        count,
+      });
+    });
+    const pendingHistory = [...historyByDate.values()]
+      .sort((left, right) => new Date(left.date) - new Date(right.date));
+    const latest = pendingHistory[pendingHistory.length - 1] || null;
+    const previous = pendingHistory[pendingHistory.length - 2] || null;
+    return {
+      ...row,
+      pendingHistory,
+      latestPendingDate: latest?.date || row.latestPendingDate || null,
+      latestPendingLabel: latest?.label || row.latestPendingLabel || '',
+      latestPendingCount: latest?.count ?? toNumber(row.latestPendingCount),
+      previousPendingCount: previous?.count ?? toNumber(row.previousPendingCount),
+    };
+  });
 };
 
 const readPath = (source, path) =>
@@ -122,6 +182,14 @@ export const toDateKey = (time) => new Date(time).toISOString().slice(0, 10);
 export const formatUtcDateLabel = (time) =>
   new Date(time).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC' });
 
+const normalizeWeeklySnapshotTime = (time) => {
+  if (!time) return time;
+  const date = new Date(time);
+  const day = date.getUTCDay();
+  if (day === 5) return time - MS_PER_DAY;
+  return time;
+};
+
 export const selectLatestUploadBatch = (transactions = [], maxGapMs = UPLOAD_WAVE_MAX_GAP_MS) => {
   const uploadTimes = [...new Set(transactions
     .map((transaction) => transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0)
@@ -147,6 +215,36 @@ export const selectLatestUploadBatch = (transactions = [], maxGapMs = UPLOAD_WAV
   return { rows, count: rows.length, startTime, endTime, maxGapMs };
 };
 
+export const selectUploadBatches = (transactions = [], maxGapMs = UPLOAD_WAVE_MAX_GAP_MS) => {
+  const uploadTimes = [...new Set(transactions
+    .map((transaction) => transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0)
+    .filter(Boolean))]
+    .sort((left, right) => left - right);
+
+  if (uploadTimes.length === 0) return [];
+
+  const ranges = [];
+  let startTime = uploadTimes[0];
+  let endTime = uploadTimes[0];
+  for (let index = 1; index < uploadTimes.length; index += 1) {
+    const currentTime = uploadTimes[index];
+    if (currentTime - endTime > maxGapMs) {
+      ranges.push({ startTime, endTime });
+      startTime = currentTime;
+    }
+    endTime = currentTime;
+  }
+  ranges.push({ startTime, endTime });
+
+  return ranges.map((range) => {
+    const rows = transactions.filter((transaction) => {
+      const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
+      return uploadTime >= range.startTime && uploadTime <= range.endTime;
+    });
+    return { ...range, rows, count: rows.length, maxGapMs };
+  });
+};
+
 export const shouldUseLatestUploadBatch = (analytics = {}, baselineTotal = 0, baselineTime = 0) => {
   const batch = analytics.latestUploadBatch || {};
   if (!batch.count || !batch.endTime) return false;
@@ -156,19 +254,35 @@ export const shouldUseLatestUploadBatch = (analytics = {}, baselineTotal = 0, ba
 };
 
 export const mergeMonitoringRowsWithUploadBatch = (previousRows = [], currentRows = [], batch = {}) => {
-  const batchDate = batch.endTime ? new Date(batch.endTime).toISOString() : new Date().toISOString();
-  const batchLabel = batch.endTime ? formatUtcDateLabel(batch.endTime) : formatUtcDateLabel(Date.now());
-  const currentByKey = new Map(currentRows.map((row) => [row.summaryKey || normalizePersonKey(row.employeeName), row]));
-  const previousByKey = new Map(previousRows.map((row) => [row.summaryKey || normalizePersonKey(row.employeeName), row]));
+  const normalizedBatchTime = batch.endTime ? normalizeWeeklySnapshotTime(batch.endTime) : Date.now();
+  const batchDate = new Date(normalizedBatchTime).toISOString();
+  const batchLabel = formatUtcDateLabel(normalizedBatchTime);
+  const currentByKey = new Map(mergeRowsByPersonKey(currentRows).map((row) => [rowPersonKey(row), row]));
+  const previousByKey = new Map(mergeRowsByPersonKey(previousRows).map((row) => [rowPersonKey(row), row]));
   const keys = new Set([...currentByKey.keys(), ...previousByKey.keys()]);
 
   return [...keys].map((key) => {
     const current = currentByKey.get(key) || null;
     const previous = previousByKey.get(key) || null;
     const latestPendingCount = Number(current?.latestPendingCount || 0);
-    const pendingHistory = (previous?.pendingHistory || [])
-      .filter((entry) => entry?.date && toDateKey(new Date(entry.date).getTime()) !== toDateKey(new Date(batchDate).getTime()))
-      .concat([{ date: batchDate, label: batchLabel, count: latestPendingCount }]);
+    const historyByDate = new Map();
+    (previous?.pendingHistory || []).forEach((entry) => {
+      if (!entry?.date) return;
+      const time = new Date(entry.date).getTime();
+      if (!time || Number.isNaN(time)) return;
+      historyByDate.set(toDateKey(time), {
+        date: new Date(time).toISOString(),
+        label: entry.label || formatUtcDateLabel(time),
+        count: Number(entry.count || 0),
+      });
+    });
+    historyByDate.set(toDateKey(new Date(batchDate).getTime()), {
+      date: batchDate,
+      label: batchLabel,
+      count: latestPendingCount,
+    });
+    const pendingHistory = [...historyByDate.values()]
+      .sort((left, right) => new Date(left.date) - new Date(right.date));
 
     return {
       summaryKey: key,
@@ -276,16 +390,18 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   const personnelIndex = buildPersonnelIndex(personnel);
   const receiverMap = new Map();
   const sectionMap = new Map();
+  const typeMap = new Map();
   const unitTrendMap = new Map();
   const monthlyMap = new Map();
   let earliestDataTime = 0;
   let latestDataTime = 0;
   let latestUploadTime = 0;
   const latestUploadBatch = selectLatestUploadBatch(transactions);
+  const uploadBatches = selectUploadBatches(transactions);
   const scopedTransactions = latestUploadBatch.rows.length ? latestUploadBatch.rows : transactions;
   const allPreparedRows = [];
 
-  scopedTransactions.forEach((transaction) => {
+  transactions.forEach((transaction) => {
     const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
     const uploadDate = uploadTime ? new Date(uploadTime) : null;
     const uploadDataTime = uploadDate ? Date.UTC(uploadDate.getUTCFullYear(), uploadDate.getUTCMonth(), uploadDate.getUTCDate()) : 0;
@@ -306,12 +422,46 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   });
 
   const weeklyWindows = buildWeeklyWindows(latestDataTime, earliestDataTime);
+  const uploadWindows = uploadBatches
+    .filter((batch) => batch.count > 0)
+    .map((batch) => {
+      const normalizedEndTime = normalizeWeeklySnapshotTime(batch.endTime);
+      return {
+        key: toDateKey(normalizedEndTime),
+        end: Date.UTC(new Date(normalizedEndTime).getUTCFullYear(), new Date(normalizedEndTime).getUTCMonth(), new Date(normalizedEndTime).getUTCDate()),
+        start: Date.UTC(new Date(batch.startTime).getUTCFullYear(), new Date(batch.startTime).getUTCMonth(), new Date(batch.startTime).getUTCDate()),
+        date: new Date(normalizedEndTime).toISOString(),
+        label: formatUtcDateLabel(normalizedEndTime),
+        total: batch.count,
+        rows: batch.rows,
+        source: 'upload-batch',
+      };
+    });
+  const completeUploadCounts = uploadWindows
+    .map((window) => window.total)
+    .filter((count) => count > 0)
+    .sort((left, right) => left - right);
+  const uploadBaseline = completeUploadCounts.length
+    ? completeUploadCounts[Math.floor(completeUploadCounts.length / 2)]
+    : 0;
+  uploadWindows.forEach((window) => {
+    window.partial = Boolean(uploadBaseline && window.total < uploadBaseline * PARTIAL_UPLOAD_WINDOW_RATIO);
+    if (window.partial) {
+      window.rows = allPreparedRows
+        .filter(({ dataTime }) => dataTime <= window.end)
+        .map(({ transaction }) => transaction);
+      window.total = window.rows.length;
+      window.source = 'derived-weekly-state';
+    }
+  });
 
   weeklyWindows.forEach((window) => {
     window.total = preparedRows.filter(({ dataTime }) => dataTime <= window.end).length;
   });
 
-  const includedWeeklyWindows = weeklyWindows.filter((window) => window.total > 0 || window.end === latestDataTime);
+  const includedWeeklyWindows = uploadWindows.length
+    ? uploadWindows
+    : weeklyWindows.filter((window) => window.total > 0 || window.end === latestDataTime);
   const currentWindow = includedWeeklyWindows[includedWeeklyWindows.length - 1] || (latestDataTime ? {
     key: toDateKey(latestDataTime),
     end: latestDataTime,
@@ -337,7 +487,62 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     return receiver;
   };
 
-  preparedRows.forEach(({ profile, dataTime }) => {
+  if (uploadWindows.length) {
+    uploadWindows.forEach((window) => {
+      const batchReceiverStats = new Map();
+      window.rows.forEach((transaction) => {
+        const profile = receiverProfile(transaction, personnelIndex);
+        const dataTime = parseIisDateTime(transaction.dateLastActed || transaction.dateStarted) || window.end;
+        const receiver = ensureReceiver(profile);
+        if (!batchReceiverStats.has(profile.summaryKey)) {
+          batchReceiverStats.set(profile.summaryKey, { receiver, count: 0, daysTotal: 0, latestDataTime: 0 });
+        }
+        const stats = batchReceiverStats.get(profile.summaryKey);
+        stats.count += 1;
+        stats.daysTotal += daysFromWindowEnd(window.end, dataTime);
+        stats.latestDataTime = Math.max(stats.latestDataTime, dataTime);
+      });
+
+      batchReceiverStats.forEach((stats) => {
+        stats.receiver.weeklyCounts.set(window.key, stats.count);
+        if (window === currentWindow) {
+          stats.receiver.count = stats.count;
+          stats.receiver.daysTotal = stats.daysTotal;
+          stats.receiver.latestDataTime = stats.latestDataTime;
+        }
+      });
+
+      if (window.end >= MONTHLY_TREND_START_TIME) {
+        const monthKey = monthKeyFromTime(window.end);
+        monthlyMap.set(monthKey, (monthlyMap.get(monthKey) || 0) + window.total);
+        const sections = unitTrendMap.get(monthKey) || {};
+        window.rows.forEach((transaction) => {
+          const profile = receiverProfile(transaction, personnelIndex);
+          const sectionKey = profile.section || 'Unassigned';
+          sections[sectionKey] = (sections[sectionKey] || 0) + 1;
+        });
+        unitTrendMap.set(monthKey, sections);
+      }
+    });
+
+    (currentWindow?.rows || []).forEach((transaction) => {
+      const profile = receiverProfile(transaction, personnelIndex);
+      const dataTime = parseIisDateTime(transaction.dateLastActed || transaction.dateStarted) || currentWindow.end;
+      const sectionKey = profile.section || 'Unassigned';
+      if (!sectionMap.has(sectionKey)) sectionMap.set(sectionKey, { section: sectionKey, count: 0, latest: 0 });
+      const section = sectionMap.get(sectionKey);
+      section.count += 1;
+      section.latest = Math.max(section.latest, dataTime);
+
+      const typeKey = cleanText(transaction.type) || 'Unspecified';
+      if (!typeMap.has(typeKey)) typeMap.set(typeKey, { type: typeKey, count: 0, latest: 0, sections: {} });
+      const type = typeMap.get(typeKey);
+      type.count += 1;
+      type.latest = Math.max(type.latest, dataTime);
+      type.sections[sectionKey] = (type.sections[sectionKey] || 0) + 1;
+    });
+  } else {
+    preparedRows.forEach(({ profile, dataTime }) => {
     const receiver = ensureReceiver(profile);
 
     includedWeeklyWindows.forEach((window) => {
@@ -355,6 +560,13 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
       const section = sectionMap.get(sectionKey);
       section.count += 1;
       section.latest = Math.max(section.latest, dataTime);
+
+      const typeKey = cleanText(transaction.type) || 'Unspecified';
+      if (!typeMap.has(typeKey)) typeMap.set(typeKey, { type: typeKey, count: 0, latest: 0, sections: {} });
+      const type = typeMap.get(typeKey);
+      type.count += 1;
+      type.latest = Math.max(type.latest, dataTime);
+      type.sections[sectionKey] = (type.sections[sectionKey] || 0) + 1;
     }
 
     if (dataTime >= MONTHLY_TREND_START_TIME) {
@@ -366,7 +578,8 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
       const sectionKey = profile.section || 'Unassigned';
       sections[sectionKey] = (sections[sectionKey] || 0) + 1;
     }
-  });
+    });
+  }
 
   const monthKeys = buildMonthKeys(latestDataTime);
   const monthlyTrend = monthKeys.map((key) => {
@@ -439,6 +652,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     monthlyTrend,
     unitTrend,
     transactionSections: [...sectionMap.values()].sort((left, right) => right.count - left.count),
+    transactionTypes: [...typeMap.values()].sort((left, right) => right.count - left.count),
     monitoringRows,
   };
 };

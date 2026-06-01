@@ -22,6 +22,10 @@
     "react-router-dom": "latest",
     "sweetalert2": "latest"
   },
+  "overrides": {
+    "tmp": "^0.2.7",
+    "uuid": "^11.1.1"
+  },
   "devDependencies": {
     "@eslint/js": "latest",
     "eslint": "latest",

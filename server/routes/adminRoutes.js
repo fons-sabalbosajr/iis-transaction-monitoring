@@ -1,11 +1,14 @@
 import { Router } from 'express';
-import { approveUser, backupData, createLog, deleteLog, deleteUser, getAccessPolicy, getAppStatus, getDbStatus, getIisLinkConfigStatus, getLogs, getUsers, probeIisLinkTransactions, saveAccessPolicy, updateLog, updateUser } from '../controllers/adminController.js';
+import { approveUser, backupData, createLog, deleteLog, deleteUser, getAccessPolicy, getAppStatus, getDbStatus, getIisLinkConfigStatus, getLogNotifications, getLogs, getUsers, probeIisLinkTransactions, saveAccessPolicy, updateLog, updateUser } from '../controllers/adminController.js';
 import { protect, requireAdmin } from '../middleware/authMiddleware.js';
 
 const router = Router();
 
-// All admin routes require authentication + admin role
-router.use(protect, requireAdmin);
+router.use(protect);
+router.get('/log-notifications', getLogNotifications);
+
+// All remaining admin routes require authentication + admin role
+router.use(requireAdmin);
 
 router.get('/users', getUsers);
 router.patch('/users/:id', updateUser);

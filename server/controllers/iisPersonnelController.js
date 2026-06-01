@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import IISPersonnel from '../models/IISPersonnel.js';
 import SystemConfig from '../models/SystemConfig.js';
-import { invalidateIisDataCache } from '../services/iisDataCacheService.js';
+import { getCachedPersonnelRows, invalidateIisDataCache } from '../services/iisDataCacheService.js';
 
 const HRPMS_CONFIG_KEY = 'hrpms_db';
 
@@ -137,7 +137,7 @@ const buildHrpmsLookup = (personnel) => {
 /* ── CRUD ─────────────────────────────────────────────────────────── */
 export const getPersonnel = async (req, res, next) => {
   try {
-    const docs = await IISPersonnel.find().sort({ embId: 1, name: 1 });
+    const docs = await getCachedPersonnelRows();
     res.json({ data: docs });
   } catch (err) { next(err); }
 };
@@ -327,29 +327,61 @@ export const syncFromHRPMS = async (req, res, next) => {
     await conn.close();
     conn = null;
 
-    const rows = rawDocs.map((d) => mapHrpmsDoc(d, cfg.fieldMap, salaryMap.get(String(d._id)) || {})).filter((r) => r.name);
+    const rows = rawDocs
+      .map((d) => mapHrpmsDoc(d, cfg.fieldMap, salaryMap.get(String(d._id)) || {}))
+      .filter((r) => r.name);
+    const uniqueRows = [
+      ...new Map(rows.map((row) => [row.hrpmsId || normalizeKey(row.name), row])).values()
+    ];
+
+    const hrpmsIds = uniqueRows.map((row) => row.hrpmsId).filter(Boolean);
+    const names = uniqueRows.map((row) => row.name).filter(Boolean);
+    const existingRows = await IISPersonnel.find({
+      $or: [
+        hrpmsIds.length ? { hrpmsId: { $in: hrpmsIds } } : null,
+        names.length ? { name: { $in: names } } : null,
+      ].filter(Boolean),
+    }).lean();
+    const byHrpmsId = new Map(existingRows.filter((row) => row.hrpmsId).map((row) => [row.hrpmsId, row]));
+    const byName = new Map(existingRows.map((row) => [normalizeKey(row.name), row]));
+    const lastEmb = await IISPersonnel
+      .findOne({ embId: { $regex: /^EMBR3-IIS-\d+$/ } }, { embId: 1 })
+      .sort({ embId: -1 })
+      .lean();
+    let nextEmbNumber = lastEmb?.embId ? parseInt(lastEmb.embId.split('-').pop(), 10) || 0 : 0;
 
     let synced = 0;
-    let skipped = 0;
-    for (const row of rows) {
-      const existing = await IISPersonnel.findOne({
-        $or: [
-          row.hrpmsId ? { hrpmsId: row.hrpmsId } : null,
-          { name: row.name }
-        ].filter(Boolean)
-      });
+    let updated = 0;
+    const operations = uniqueRows.map((row) => {
+      const existing = (row.hrpmsId && byHrpmsId.get(row.hrpmsId)) || byName.get(normalizeKey(row.name));
       if (existing) {
-        await IISPersonnel.findByIdAndUpdate(existing._id, row, { runValidators: true });
-        skipped++;
-      } else {
-        const doc = new IISPersonnel(row);
-        await doc.save();
-        synced++;
+        updated += 1;
+        return {
+          updateOne: {
+            filter: { _id: existing._id },
+            update: { $set: row },
+            runValidators: true,
+          },
+        };
       }
+      synced += 1;
+      nextEmbNumber += 1;
+      return {
+        insertOne: {
+          document: {
+            ...row,
+            embId: `EMBR3-IIS-${String(nextEmbNumber).padStart(4, '0')}`,
+          },
+        },
+      };
+    });
+
+    if (operations.length) {
+      await IISPersonnel.bulkWrite(operations, { ordered: false });
     }
 
-  invalidateIisDataCache();
-    res.json({ synced, updated: skipped, total: rows.length });
+    invalidateIisDataCache();
+    res.json({ synced, updated, total: uniqueRows.length });
   } catch (err) {
     if (conn) await conn.close().catch(() => {});
     next(err);

@@ -21,6 +21,7 @@ import {
   Button,
   Card,
   Col,
+  Collapse,
   Descriptions,
   Drawer,
   Flex,
@@ -52,7 +53,7 @@ import ExcelJS from "exceljs";
 
 const { Title, Text } = Typography;
 const PERSONNEL_CACHE_KEY = "iis.personnel.rows";
-const ACCOUNTS_MONITORING_CACHE_KEY = "embr3.iisAccounts.monitoringRows.v1";
+const ACCOUNTS_MONITORING_CACHE_KEY = "embr3.iisAccounts.monitoringRows.v2";
 const HRPMS_SYNC_SESSION_KEY = "iis.personnel.hrpms.synced";
 let _personnelMemoryCache = null;
 let _accountsMonitoringCache = null;
@@ -262,20 +263,26 @@ function EmployeeDetailsModal({ open, loading, data, onClose }) {
             title={data?.source === 'live' ? 'Loaded from HRPMS database' : 'Showing last synced HRPMS record'}
           />
           <div className="employee-conversation-feed">
-            {conversationSections.map((section, index) => (
-              <motion.div
-                className={`employee-conversation-row employee-conversation-row-${section.tone}`}
-                key={section.key}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: index * 0.05 }}
-              >
-                <div className="employee-conversation-speaker">{section.speaker}</div>
-                <div className="employee-conversation-bubble">
-                  <FieldGrid items={section.items} />
-                </div>
-              </motion.div>
-            ))}
+            <Collapse
+              className="employee-details-collapse"
+              defaultActiveKey={['profile', 'assignment']}
+              items={conversationSections.map((section, index) => ({
+                key: section.key,
+                label: section.speaker,
+                children: (
+                  <motion.div
+                    className={`employee-conversation-row employee-conversation-row-${section.tone}`}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: index * 0.05 }}
+                  >
+                    <div className="employee-conversation-bubble">
+                      <FieldGrid items={section.items} />
+                    </div>
+                  </motion.div>
+                ),
+              }))}
+            />
           </div>
         </Flex>
       )}
@@ -1360,8 +1367,8 @@ function PersonnelTab() {
   }, [messageApi, canSyncHrpms]);
 
   useEffect(() => {
-    fetchData({ syncFirst: canSyncHrpms });
-  }, [fetchData, canSyncHrpms]);
+    fetchData();
+  }, [fetchData]);
 
   useEffect(() => {
     const refreshPersonnel = () => {

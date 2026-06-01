@@ -75,7 +75,7 @@ function VerifyForm({ email, onBack }) {
     try {
       await verifyEmail(email, code);
       await Swal.fire('Email verified!', 'Your secure workspace is now active.', 'success');
-      navigate('/', { replace: true });
+      navigate('/dashboard', { replace: true });
     } catch (error) {
       Swal.fire('Verification failed', getApiMessage(error), 'error');
     } finally {
@@ -158,7 +158,7 @@ export default function AuthPage({ mode }) {
     try {
       if (mode === 'login') {
         await login(values);
-        navigate('/', { replace: true });
+        navigate('/dashboard', { replace: true });
       }
 
       if (mode === 'signup') {
@@ -173,7 +173,7 @@ export default function AuthPage({ mode }) {
           return;
         }
         await Swal.fire('Account created', 'Your secure workspace is active.', 'success');
-        navigate('/', { replace: true });
+        navigate('/dashboard', { replace: true });
       }
 
       if (mode === 'forgot') {
@@ -206,7 +206,7 @@ export default function AuthPage({ mode }) {
     setGuestLoading(true);
     try {
       await loginGuest();
-      navigate('/', { replace: true });
+      navigate('/dashboard', { replace: true });
     } catch (error) {
       Swal.fire('Guest sign in failed', getApiMessage(error), 'error');
     } finally {

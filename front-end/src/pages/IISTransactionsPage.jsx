@@ -64,7 +64,7 @@ let _txCache = null;
 let _txGroupCache = null;
 let _txPersonnelCache = null;
 let _txRequest = null;
-const TX_GROUP_CACHE_KEY = 'embr3.iisTransactions.receiverGroups.v4';
+const TX_GROUP_CACHE_KEY = 'embr3.iisTransactions.receiverGroups.v5';
 
 const loadSessionTxGroupCache = () => {
   if (_txGroupCache) return _txGroupCache;
@@ -464,6 +464,7 @@ export default function IISTransactionsPage() {
   const [loadingGroupKey, setLoadingGroupKey] = useState(null);
   const [matchGroup, setMatchGroup] = useState(null);
   const [matchEmployeeId, setMatchEmployeeId] = useState(undefined);
+  const [matchOptionsLoading, setMatchOptionsLoading] = useState(false);
   const [matchingReceiver, setMatchingReceiver] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportOptions, setExportOptions] = useState({
@@ -498,6 +499,15 @@ export default function IISTransactionsPage() {
       setTransactions(_txCache || []);
       setPersonnelRows(_txPersonnelCache || []);
       setLoading(false);
+      if (!_txPersonnelCache?.length) {
+        personnelApi.getAll()
+          .then((personnelRes) => {
+            const employees = personnelRes.data.data || [];
+            _txPersonnelCache = employees;
+            setPersonnelRows(employees);
+          })
+          .catch(() => {});
+      }
       return;
     }
 
@@ -678,9 +688,32 @@ export default function IISTransactionsPage() {
     }
   }, [canViewThreads, hydrateReceiverGroup, messageApi]);
 
-  const openMatchModal = (group) => {
+  const ensurePersonnelRows = useCallback(async () => {
+    if (_txPersonnelCache?.length) {
+      setPersonnelRows(_txPersonnelCache);
+      return _txPersonnelCache;
+    }
+    setMatchOptionsLoading(true);
+    try {
+      const personnelRes = await personnelApi.getAll();
+      const employees = personnelRes.data.data || [];
+      _txPersonnelCache = employees;
+      setPersonnelRows(employees);
+      return employees;
+    } catch (error) {
+      messageApi.error(getApiMessage(error, 'Failed to load employees for receiver matching.'));
+      return [];
+    } finally {
+      setMatchOptionsLoading(false);
+    }
+  }, [messageApi]);
+
+  const openMatchModal = async (group) => {
     setMatchGroup(group);
     setMatchEmployeeId(undefined);
+    if (!_txPersonnelCache?.length && !personnelRows.length) {
+      await ensurePersonnelRows();
+    }
   };
 
   const handleMatchReceiver = async () => {
@@ -1339,6 +1372,8 @@ export default function IISTransactionsPage() {
             onChange={setMatchEmployeeId}
             options={employeeOptions}
             optionFilterProp="label"
+            loading={matchOptionsLoading}
+            notFoundContent={matchOptionsLoading ? 'Loading employees...' : 'No HRPMS employees found'}
             style={{ width: '100%' }}
           />
         </Flex>

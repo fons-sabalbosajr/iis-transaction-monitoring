@@ -54,7 +54,7 @@ const { Text, Title } = Typography;
 let _monitoringCache = null;
 let _monitoringPersonnelCache = null;
 let _monitoringRequest = null;
-const MONITORING_CACHE_KEY = "embr3.iisMonitoring.rows.v4";
+const MONITORING_CACHE_KEY = "embr3.iisMonitoring.rows.v5";
 
 const loadSessionMonitoringCache = async () => {
   if (_monitoringCache) return _monitoringCache;
@@ -131,35 +131,95 @@ const formatAvgDays = (value) => {
   return `${days}d ${hours}h`;
 };
 
-// Parse VITE_SECTION_DIVISION_MAP: section acronym → division code
-let SECTION_DIVISION_MAP = {};
-try {
-  const raw = import.meta.env.VITE_SECTION_DIVISION_MAP || '{}';
-  SECTION_DIVISION_MAP = JSON.parse(raw.replace(/,\s*([}\]])/g, '$1'));
-} catch { /* fallback: no grouping */ }
-
-// Parse VITE_DIVISION_ACRONYMS: full division name → acronym code
-let DIVISION_ACRONYMS_MAP = {};
-try {
-  const raw = import.meta.env.VITE_DIVISION_ACRONYMS || '{}';
-  DIVISION_ACRONYMS_MAP = JSON.parse(raw.replace(/,\s*([}\]])/g, '$1'));
-} catch { /* fallback */ }
-
-const normalizeDiv = (value = '') => {
-  const trimmed = String(value).trim();
-  return DIVISION_ACRONYMS_MAP[trimmed] || trimmed;
+const parseEnvJson = (rawValue, fallback = {}) => {
+  const raw = String(rawValue || '').trim().replace(/^['"]|['"]$/g, '');
+  if (!raw) return fallback;
+  try {
+    return { ...fallback, ...JSON.parse(raw.replace(/,\s*([}\]])/g, '$1')) };
+  } catch {
+    return fallback;
+  }
 };
 
-// Parse VITE_SECTION_OR_UNIT_ACRONYMS: full section name → acronym
-let SECTION_ACRONYMS_MAP = {};
-try {
-  const raw = import.meta.env.VITE_SECTION_OR_UNIT_ACRONYMS || '{}';
-  SECTION_ACRONYMS_MAP = JSON.parse(raw.replace(/,\s*([}\]])/g, '$1'));
-} catch { /* fallback */ }
+const DEFAULT_SECTION_DIVISION_MAP = {
+  CHWPS: 'CPD',
+  AWPS: 'CPD',
+  EIAS: 'CPD',
+  EIA: 'CPD',
+  AMTSS: 'EMED',
+  WAQMS: 'EMED',
+  ESWM: 'EMED',
+  CHWMS: 'EMED',
+  ACCOUNTING: 'FAD',
+  BUDGET: 'FAD',
+  CASHIER: 'FAD',
+  FINANCE: 'FAD',
+  PERSONNEL: 'FAD',
+  PGSU: 'FAD',
+  RECORDS: 'FAD',
+  EEIU: 'ORD',
+  ORD: 'ORD',
+  PISMU: 'ORD',
+  MBCU: 'ORD',
+  PEMU: 'ORD',
+  LABORATORY: 'ORD',
+  LEGAL: 'ORD',
+  COA: 'SPECIALIZED TEAM',
+  GAD: 'SPECIALIZED TEAM',
+};
+
+// Parse VITE_SECTION_DIVISION_MAP: section acronym to division code
+const SECTION_DIVISION_MAP = parseEnvJson(import.meta.env.VITE_SECTION_DIVISION_MAP, DEFAULT_SECTION_DIVISION_MAP);
+
+// Parse VITE_DIVISION_ACRONYMS: full division name to acronym code
+const DIVISION_ACRONYMS_MAP = parseEnvJson(import.meta.env.VITE_DIVISION_ACRONYMS, {});
+
+const normalizeDiv = (value = '', section = '') => {
+  const trimmed = String(value).trim();
+  const sectionDivision = SECTION_DIVISION_MAP[section] || '';
+  if (sectionDivision) return sectionDivision;
+  if (!trimmed || /^unassigned$/i.test(trimmed)) return sectionDivision || trimmed;
+  return DIVISION_ACRONYMS_MAP[trimmed] || trimmed || sectionDivision;
+};
+
+// Parse VITE_SECTION_OR_UNIT_ACRONYMS: full section name to acronym
+const SECTION_ACRONYMS_MAP = parseEnvJson(import.meta.env.VITE_SECTION_OR_UNIT_ACRONYMS, {});
+
+const SECTION_ACRONYM_FALLBACKS = {
+  "Air and Water Permitting": "AWPS",
+  "Air and Water Permitting Section": "AWPS",
+  "Chemical and Hazardous Waste Permitting Section": "CHWPS",
+  "Chemicals and Hazardous Waste Monitoring Section": "CHWMS",
+  "Environmental Impact Assessment": "EIAS",
+  "Environmental Impact Assessment Section": "EIAS",
+  "Ambient Monitoring and Technical Services Section": "AMTSS",
+  "Water and Air Quality Monitoring Section": "WAQMS",
+  "Air, Water and ECC Compliance Monitoring and Enforcement Section": "AWECMES",
+  "Ecological Solid Waste Management Section": "ESWM",
+  "Ecological Solid Waste Management Unit": "ESWM",
+  "Environmental Education and Information Unit": "EEIU",
+  "Property and General Services Unit": "PGSU",
+  "Planning and Information System Management Unit": "PISMU",
+  "Provincial Environmental Management Unit": "PEMU",
+  "Manila Bay Coordinating Unit": "MBCU",
+  "Manila Bay Unit": "MBCU",
+  "Legal Services Unit": "LEGAL",
+  "Legal Unit": "LEGAL",
+  "Accounting Unit": "ACCOUNTING",
+  "Budget Unit": "BUDGET",
+  "Records Unit": "RECORDS",
+  "Finance Section": "FAD",
+  "Gender and Development": "GAD",
+  "Gender and Development Section": "GAD",
+  "Gender and Development Sections": "GAD",
+  "Office of the Regional Director": "ORD",
+  "Environmental Laboratory Unit": "LABORATORY",
+  "Commission On Audit": "COA",
+};
 
 const normalizeSection = (value = '') => {
   const trimmed = String(value).trim();
-  return SECTION_ACRONYMS_MAP[trimmed] || trimmed;
+  return SECTION_ACRONYMS_MAP[trimmed] || SECTION_ACRONYM_FALLBACKS[trimmed] || trimmed;
 };
 
 const buildGroupedSectionOptions = (sections) => {
@@ -289,13 +349,14 @@ const enrichRows = (rows, personnel) => {
   return (rows || []).map((row) => {
     const employee = findPersonnelMatch(row, personnelIndex);
     const latest = getLatestPendingEntry(row);
+    const section = normalizeSection(employee?.section || row.section || "");
     return {
       ...row,
       key: row.summaryKey || normalizeName(row.employeeName),
       embId: employee?.embId || row.embId || "",
       employeeType: employee?.employeeType || row.employeeType || "",
-      division: normalizeDiv(employee?.division || row.division || ""),
-      section: normalizeSection(employee?.section || row.section || ""),
+      division: normalizeDiv(employee?.division || row.division || "", section),
+      section,
       matchedPersonnel: Boolean(employee),
       latestPendingDate: row.latestPendingDate || latest?.date || null,
       latestPendingLabel:

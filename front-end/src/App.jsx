@@ -24,17 +24,17 @@ const ProtectedRoute = ({ children }) => {
 const GuestRoute = ({ children }) => {
   const { isAuthenticated, loading } = useAuth();
   if (loading) return <LoadingScreen />;
-  return isAuthenticated ? <Navigate to="/" replace /> : children;
+  return isAuthenticated ? <Navigate to="/dashboard" replace /> : children;
 };
 
 const AdminRoute = ({ children }) => {
   const { user } = useAuth();
-  return user?.role === 'admin' ? children : <Navigate to="/" replace />;
+  return user?.role === 'admin' ? children : <Navigate to="/dashboard" replace />;
 };
 
 const AccessRoute = ({ feature, children }) => {
   const { user } = useAuth();
-  return hasAccess(user, feature) ? children : <Navigate to="/" replace />;
+  return hasAccess(user, feature) ? children : <Navigate to="/dashboard" replace />;
 };
 
 const routerBasename = import.meta.env.BASE_URL.replace(/\/$/, '') || '/';
@@ -61,7 +61,8 @@ export default function App() {
             </ProtectedRoute>
           }
         >
-          <Route index element={<AccessRoute feature="page_dashboard"><Suspense fallback={<SkeletonPage />}><DashboardPage /></Suspense></AccessRoute>} />
+          <Route index element={<Navigate to="/dashboard" replace />} />
+          <Route path="dashboard" element={<AccessRoute feature="page_dashboard"><Suspense fallback={<SkeletonPage />}><DashboardPage /></Suspense></AccessRoute>} />
           <Route path="iis-monitoring" element={<AccessRoute feature="page_table_manager"><Suspense fallback={<SkeletonPage />}><IISMonitoringPage /></Suspense></AccessRoute>} />
           <Route path="table-manager" element={<Navigate to="/iis-monitoring" replace />} />
           <Route path="iis-accounts" element={<AccessRoute feature="page_iis_accounts"><Suspense fallback={<SkeletonPage />}><IISAccountsPage /></Suspense></AccessRoute>} />
@@ -75,7 +76,7 @@ export default function App() {
           />
         </Route>
 
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </Router>
   );

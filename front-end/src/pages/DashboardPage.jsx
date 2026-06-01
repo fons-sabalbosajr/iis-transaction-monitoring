@@ -10,6 +10,7 @@ import {
   ExpandAltOutlined,
   EyeOutlined,
   FieldTimeOutlined,
+  FileTextOutlined,
   FilterOutlined,
   LineChartOutlined,
   MailOutlined,
@@ -19,6 +20,7 @@ import {
   SafetyCertificateOutlined,
   StarOutlined,
   TeamOutlined,
+  WarningOutlined,
 } from "@ant-design/icons";
 import {
   Alert,
@@ -43,7 +45,7 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { dashboardApi, getApiMessage, transactionApi, personnelApi } from "../services/api.js";
+import { dashboardApi, getApiMessage } from "../services/api.js";
 import { useAuth } from "../context/useAuth.js";
 import {
   DASHBOARD_SETTINGS_CHANGED_EVENT,
@@ -124,15 +126,17 @@ const DIVISION_ALIASES = {
 };
 
 // Parse VITE_DIVISION_ACRONYMS: maps full division names → codes (for direct lookup)
-const _rawDivAcronyms = import.meta.env.VITE_DIVISION_ACRONYMS || "{}";
-let DIVISION_NAME_MAP = {};
-try {
-  DIVISION_NAME_MAP = JSON.parse(
-    _rawDivAcronyms.replace(/,\s*([}\]])/g, "$1"),
-  );
-} catch {
-  // fallback: rely solely on DIVISION_ALIASES compact matching
-}
+const parseEnvJson = (rawValue, fallback = {}) => {
+  const raw = String(rawValue || "").trim().replace(/^['"]|['"]$/g, "");
+  if (!raw) return fallback;
+  try {
+    return { ...fallback, ...JSON.parse(raw.replace(/,\s*([}\]])/g, "$1")) };
+  } catch {
+    return fallback;
+  }
+};
+
+const DIVISION_NAME_MAP = parseEnvJson(import.meta.env.VITE_DIVISION_ACRONYMS, {});
 
 const CHART_COLORS = [
   "#1677ff",
@@ -146,30 +150,68 @@ const CHART_COLORS = [
 ];
 
 // Parse VITE_SECTION_OR_UNIT_ACRONYMS from env (handles trailing commas in JSON)
-const _rawAcronyms = import.meta.env.VITE_SECTION_OR_UNIT_ACRONYMS || "{}";
-let SECTION_ACRONYMS = {};
-try {
-  SECTION_ACRONYMS = JSON.parse(
-    _rawAcronyms.replace(/,\s*([}\]])/g, "$1"),
-  );
-} catch {
-  // fallback: empty map; acronym normalization is handled server-side
-}
-
 const SECTION_ACRONYM_FALLBACKS = {
+  "Air and Water Permitting": "AWPS",
+  "Air and Water Permitting Section": "AWPS",
+  "Chemical and Hazardous Waste Permitting Section": "CHWPS",
+  "Chemicals and Hazardous Waste Monitoring Section": "CHWMS",
+  "Environmental Impact Assessment": "EIAS",
+  "Environmental Impact Assessment Section": "EIAS",
+  "Ambient Monitoring and Technical Services Section": "AMTSS",
+  "Water and Air Quality Monitoring Section": "WAQMS",
+  "Air, Water and ECC Compliance Monitoring and Enforcement Section": "AWECMES",
+  "Ecological Solid Waste Management Section": "ESWM",
+  "Ecological Solid Waste Management Unit": "ESWM",
+  "Environmental Education and Information Unit": "EEIU",
+  "Property and General Services Unit": "PGSU",
+  "Planning and Information System Management Unit": "PISMU",
+  "Provincial Environmental Management Unit": "PEMU",
+  "Manila Bay Coordinating Unit": "MBCU",
+  "Manila Bay Unit": "MBCU",
+  "Legal Services Unit": "LEGAL",
+  "Legal Unit": "LEGAL",
+  "Accounting Unit": "ACCOUNTING",
+  "Budget Unit": "BUDGET",
+  "Records Unit": "RECORDS",
+  "Finance Section": "FAD",
   "Gender and Development": "GAD",
   "Gender and Development Section": "GAD",
   "Gender and Development Sections": "GAD",
+  "Office of the Regional Director": "ORD",
+  "Environmental Laboratory Unit": "LABORATORY",
+  "Commission On Audit": "COA",
 };
 
 // Parse VITE_SECTION_DIVISION_MAP: maps section acronym → division code
-const _rawSectionDivMap = import.meta.env.VITE_SECTION_DIVISION_MAP || "{}";
-let SECTION_DIVISION_MAP = {};
-try {
-  SECTION_DIVISION_MAP = JSON.parse(
-    _rawSectionDivMap.replace(/,\s*([}\]])/g, "$1"),
-  );
-} catch { /* fallback: no grouping */ }
+const DEFAULT_SECTION_DIVISION_MAP = {
+  CHWPS: "CPD",
+  AWPS: "CPD",
+  EIAS: "CPD",
+  EIA: "CPD",
+  AMTSS: "EMED",
+  WAQMS: "EMED",
+  ESWM: "EMED",
+  CHWMS: "EMED",
+  ACCOUNTING: "FAD",
+  BUDGET: "FAD",
+  CASHIER: "FAD",
+  FINANCE: "FAD",
+  PERSONNEL: "FAD",
+  PGSU: "FAD",
+  RECORDS: "FAD",
+  EEIU: "ORD",
+  ORD: "ORD",
+  PISMU: "ORD",
+  MBCU: "ORD",
+  PEMU: "ORD",
+  LABORATORY: "ORD",
+  LEGAL: "ORD",
+  COA: "SPECIALIZED TEAM",
+  GAD: "SPECIALIZED TEAM",
+};
+
+const SECTION_ACRONYMS = parseEnvJson(import.meta.env.VITE_SECTION_OR_UNIT_ACRONYMS, {});
+const SECTION_DIVISION_MAP = parseEnvJson(import.meta.env.VITE_SECTION_DIVISION_MAP, DEFAULT_SECTION_DIVISION_MAP);
 
 /**
  * Returns grouped Select options for sections, organized by division.
@@ -201,7 +243,9 @@ const buildGroupedSectionOptions = (sections) => {
  */
 const normalizeSection = (name) => {
   const trimmed = String(name || "").trim();
-  return SECTION_ACRONYMS[trimmed] || SECTION_ACRONYM_FALLBACKS[trimmed] || trimmed;
+  return (
+    SECTION_ACRONYMS[trimmed] || SECTION_ACRONYM_FALLBACKS[trimmed] || trimmed
+  );
 };
 
 const EMPTY_TRANSACTION_SUMMARY = {
@@ -212,6 +256,7 @@ const EMPTY_TRANSACTION_SUMMARY = {
   trend: [],
   unitTrend: [],
   transactionSections: [],
+  transactionTypes: [],
 };
 
 const RISK_OPTIONS = [
@@ -226,6 +271,12 @@ const compact = (value = "") => normalizeName(value).replace(/\s+/g, "");
 const toNumber = (value) => {
   const number = Number(value);
   return Number.isFinite(number) ? number : 0;
+};
+const getAverageStatus = (value) => {
+  const days = toNumber(value);
+  if (days <= 7) return { label: "Fast", color: "success" };
+  if (days <= 30) return { label: "Moderate", color: "warning" };
+  return { label: "Slow", color: "error" };
 };
 const formatNumber = (value) => new Intl.NumberFormat().format(toNumber(value));
 const formatDate = (value) => {
@@ -243,8 +294,21 @@ const safeDateTime = (value) => {
   const fallback = value ? new Date(value).getTime() : 0;
   return Number.isNaN(fallback) ? 0 : fallback;
 };
-const divisionCode = (value = "") => {
+const normalizeMonitoringSnapshotDate = (value) => {
+  const time = safeDateTime(value);
+  if (!time) return value;
+  const date = new Date(time);
+  if (date.getUTCDay() === 5) {
+    return new Date(time - 86400000).toISOString();
+  }
+  return new Date(time).toISOString();
+};
+const divisionCode = (value = "", section = "") => {
   const trimmed = String(value || "").trim();
+  const normalizedSection = normalizeSection(section);
+  const sectionDivision = SECTION_DIVISION_MAP[normalizedSection] || SECTION_DIVISION_MAP[sectionName(section)];
+  if (sectionDivision) return sectionDivision;
+  if (!trimmed || /^unassigned$/i.test(trimmed)) return sectionDivision || "OTHER";
   // 1. Direct full-name lookup via VITE_DIVISION_ACRONYMS env map
   if (DIVISION_NAME_MAP[trimmed]) return DIVISION_NAME_MAP[trimmed];
   // 2. Compact alias lookup (handles abbreviations / partial names)
@@ -254,7 +318,7 @@ const divisionCode = (value = "") => {
       DIVISION_ALIASES[division.code]?.some((alias) =>
         normalized.includes(alias),
       ),
-    )?.code || "OTHER"
+    )?.code || sectionDivision || "OTHER"
   );
 };
 const sectionName = (value) => String(value || "").trim() || "Unassigned";
@@ -273,6 +337,7 @@ const getPastHistory = (row) =>
         entry.count !== undefined &&
         new Date(entry.date).getTime() <= Date.now(),
     )
+    .map((entry) => ({ ...entry, date: normalizeMonitoringSnapshotDate(entry.date) }))
     .sort((left, right) => new Date(left.date) - new Date(right.date));
 const latestUploadTime = (rows) =>
   rows.reduce(
@@ -393,10 +458,19 @@ const getTrendMonthKey = (point = {}) => {
 
 const formatTrendMonth = (monthKey) => {
   const date = new Date(`${monthKey}-01T00:00:00Z`);
-  if (Number.isNaN(date.getTime())) return { label: monthKey, shortLabel: monthKey };
+  if (Number.isNaN(date.getTime()))
+    return { label: monthKey, shortLabel: monthKey };
   return {
-    label: date.toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" }),
-    shortLabel: date.toLocaleDateString(undefined, { month: "short", year: "numeric", timeZone: "UTC" }),
+    label: date.toLocaleDateString(undefined, {
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC",
+    }),
+    shortLabel: date.toLocaleDateString(undefined, {
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    }),
   };
 };
 
@@ -413,11 +487,14 @@ const mergeTrendByMonth = (trend = []) => {
     const month = monthMap.get(key);
     Object.entries(point.sections || {}).forEach(([section, count]) => {
       const sectionLabel = sectionName(normalizeSection(section));
-      month.sections[sectionLabel] = (month.sections[sectionLabel] || 0) + toNumber(count);
+      month.sections[sectionLabel] =
+        (month.sections[sectionLabel] || 0) + toNumber(count);
     });
   });
 
-  return [...monthMap.values()].sort((left, right) => left.key.localeCompare(right.key));
+  return [...monthMap.values()].sort((left, right) =>
+    left.key.localeCompare(right.key),
+  );
 };
 
 const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
@@ -434,29 +511,46 @@ const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
   });
 
   const availableSections = [...sectionNames.values()];
-  const targetSections = filters.section === "all"
-    ? availableSections
-    : [resolveSectionName(availableSections, filters.section)];
+  const targetSections =
+    filters.section === "all"
+      ? availableSections
+      : [resolveSectionName(availableSections, filters.section)];
 
-  const series = targetSections.filter(Boolean).map((section, index) => ({
+  const rawSeries = targetSections.filter(Boolean).map((section, index) => ({
     section,
     color: CHART_COLORS[index % CHART_COLORS.length],
   }));
 
-  const points = monthlyPoints
-    .map((month) => ({
-      key: month.key,
-      label: month.label,
-      shortLabel: month.shortLabel,
+  const rawPoints = monthlyPoints.map((month) => ({
+    key: month.key,
+    label: month.label,
+    shortLabel: month.shortLabel,
+    values: Object.fromEntries(
+      rawSeries.map((item) => [
+        item.section,
+        toNumber(
+          Object.entries(month.sections || {}).find(
+            ([section]) => sectionKey(section) === sectionKey(item.section),
+          )?.[1],
+        ),
+      ]),
+    ),
+  }));
+
+  const series = rawSeries
+    .filter((item) =>
+      rawPoints.some((point) => toNumber(point.values[item.section]) > 0),
+    )
+    .map((item, index) => ({
+      ...item,
+      color: CHART_COLORS[index % CHART_COLORS.length],
+    }));
+
+  const points = rawPoints
+    .map((point) => ({
+      ...point,
       values: Object.fromEntries(
-        series.map((item) => [
-          item.section,
-          toNumber(
-            Object.entries(month.sections || {}).find(
-              ([section]) => sectionKey(section) === sectionKey(item.section),
-            )?.[1],
-          ),
-        ]),
+        series.map((item) => [item.section, point.values[item.section]]),
       ),
     }))
     .filter((point) =>
@@ -467,14 +561,22 @@ const buildMonthlySectionTrend = (months = [], sections = [], filters = {}) => {
   return { points, series };
 };
 
+const shiftMonthKey = (monthKey, offset) => {
+  const date = new Date(`${monthKey}-01T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return monthKey;
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  return date.toISOString().slice(0, 7);
+};
+
 let _dashboardCache = {};
 let _dashboardRequest = {};
-const DASHBOARD_REFRESH_MS = 10000;
-const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v4";
-const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v4";
+const DASHBOARD_REFRESH_MS = 60000;
+const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v7";
+const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v7";
 
 const dashboardModeKey = (publicMode) => (publicMode ? "public" : "private");
-const dashboardCacheStorageKey = (publicMode) => (publicMode ? DASHBOARD_PUBLIC_CACHE_KEY : DASHBOARD_CACHE_KEY);
+const dashboardCacheStorageKey = (publicMode) =>
+  publicMode ? DASHBOARD_PUBLIC_CACHE_KEY : DASHBOARD_CACHE_KEY;
 
 const loadSessionDashboardCache = (publicMode = false) => {
   const modeKey = dashboardModeKey(publicMode);
@@ -493,7 +595,10 @@ const saveSessionDashboardCache = (data, publicMode = false) => {
   const modeKey = dashboardModeKey(publicMode);
   _dashboardCache[modeKey] = data;
   try {
-    sessionStorage.setItem(dashboardCacheStorageKey(publicMode), JSON.stringify(data));
+    sessionStorage.setItem(
+      dashboardCacheStorageKey(publicMode),
+      JSON.stringify(data),
+    );
   } catch {
     // Cache persistence is best-effort only.
   }
@@ -516,7 +621,12 @@ const escapeCsv = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
 const downloadCsv = (rows, filename) => {
   const headers = [...new Set(rows.flatMap((row) => Object.keys(row)))];
-  const csv = [headers.join(","), ...rows.map((row) => headers.map((header) => escapeCsv(row[header])).join(","))].join("\n");
+  const csv = [
+    headers.join(","),
+    ...rows.map((row) =>
+      headers.map((header) => escapeCsv(row[header])).join(","),
+    ),
+  ].join("\n");
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -599,6 +709,50 @@ function AvgDaysChart({ data }) {
             />
           </div>
           <Text className="avg-days-value">{item.average.toFixed(1)}d</Text>
+        </motion.div>
+      ))}
+    </div>
+  );
+}
+
+function DocumentTypeChart({ data }) {
+  if (!data.length)
+    return (
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description="No document type summary yet"
+      />
+    );
+  const max = Math.max(...data.map((item) => item.count), 1);
+
+  return (
+    <div className="document-type-chart">
+      {data.map((item, index) => (
+        <motion.div
+          className="document-type-row"
+          key={item.type}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: index * 0.025 }}
+        >
+          <div className="document-type-label">
+            <Text strong>{item.type}</Text>
+          </div>
+          <div
+            className="document-type-track"
+            aria-label={`${item.type} ${item.count}`}
+          >
+            <Tooltip
+              title={`${item.type}: ${formatNumber(item.count)} transaction${item.count === 1 ? "" : "s"}`}
+            >
+              <span
+                style={{ width: `${Math.max(5, (item.count / max) * 100)}%` }}
+              />
+            </Tooltip>
+          </div>
+          <Text className="document-type-value">
+            {formatNumber(item.count)}
+          </Text>
         </motion.div>
       ))}
     </div>
@@ -801,6 +955,7 @@ function PendingPersonnelTable({
           key: "averageDays",
           align: "center",
           width: 96,
+          sorter: (a, b) => toNumber(a.averageDays) - toNumber(b.averageDays),
           render: (value) => {
             const days = toNumber(value);
             const color =
@@ -836,7 +991,9 @@ function buildPendingPersonnelCsvRows(rows) {
   const dateKeys = [
     ...new Set(
       rows.flatMap((row) =>
-        row.history.map((entry) => new Date(entry.date).toISOString().slice(0, 10)),
+        row.history.map((entry) =>
+          new Date(entry.date).toISOString().slice(0, 10),
+        ),
       ),
     ),
   ].sort();
@@ -985,7 +1142,9 @@ function PendingPersonnelModal({ data, open, onClose }) {
           placeholder="Risk Level"
         />
         <div className="pp-actions">
-          <Button icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
+          <Button icon={<ReloadOutlined />} onClick={resetFilters}>
+            Reset
+          </Button>
           <Button
             disabled={!filteredRows.length}
             icon={<DownloadOutlined />}
@@ -998,7 +1157,8 @@ function PendingPersonnelModal({ data, open, onClose }) {
       </div>
       <div className="pending-personnel-summary-row">
         <Text type="secondary">
-          Showing {formatNumber(filteredRows.length)} of {formatNumber(pendingRows.length)} pending personnel
+          Showing {formatNumber(filteredRows.length)} of{" "}
+          {formatNumber(pendingRows.length)} pending personnel
         </Text>
       </div>
       <PendingPersonnelTable
@@ -1016,18 +1176,38 @@ function PendingPersonnelModal({ data, open, onClose }) {
   );
 }
 
-function AvgDaysInline({ value, count, loading }) {
+function AvgDaysInline({ value, count, loading, onClick }) {
   const days = toNumber(value);
   const bg = days <= 7 ? "#10b981" : days <= 30 ? "#f59e0b" : "#e11d48";
   const statusLabel = days <= 7 ? "Fast" : days <= 30 ? "Moderate" : "Slow";
   if (loading && !count) return null;
   return (
-    <Tooltip title={`Grand avg. days acted upon — from ${formatNumber(count)} IIS account${count === 1 ? "" : "s"}`}>
-      <div className="avg-days-inline" style={{ background: bg, borderLeft: "none", borderRadius: 6, padding: "3px 8px", gap: 5 }}>
+    <Tooltip
+      title={`Grand avg. days acted upon — from ${formatNumber(count)} IIS account${count === 1 ? "" : "s"}`}
+    >
+      <button
+        type="button"
+        className="avg-days-inline"
+        onClick={onClick}
+        style={{
+          background: bg,
+          borderLeft: "none",
+          borderRadius: 6,
+          padding: "3px 8px",
+          gap: 5,
+        }}
+      >
         <FieldTimeOutlined style={{ color: "#fff", fontSize: 13 }} />
-        <strong style={{ color: "#fff", fontSize: 13 }}>{days.toFixed(1)}d</strong>
-        <span className="avg-days-inline-label" style={{ color: "#fff", background: "rgba(0,0,0,0.18)" }}>{statusLabel}</span>
-      </div>
+        <strong style={{ color: "#fff", fontSize: 13 }}>
+          {days.toFixed(1)}d
+        </strong>
+        <span
+          className="avg-days-inline-label"
+          style={{ color: "#fff", background: "rgba(0,0,0,0.18)" }}
+        >
+          {statusLabel}
+        </span>
+      </button>
     </Tooltip>
   );
 }
@@ -1088,7 +1268,8 @@ function GeneralAvgDaysGauge({ value, count }) {
         </div>
       </div>
       <Text className="general-avg-gauge-desc">
-        Average of current personnel days from last acted. Lower means faster movement.
+        Average of current personnel days from last acted. Lower means faster
+        movement.
       </Text>
       <Text className="general-avg-gauge-count">
         From {formatNumber(count)} IIS account{count === 1 ? "" : "s"}
@@ -1099,7 +1280,11 @@ function GeneralAvgDaysGauge({ value, count }) {
 
 const SECTION_CYCLE_MS = 10000;
 
-function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = [], sectionTotals = [] }) {
+function MonthlySectionTrendChart({
+  data,
+  defaultSection = "all",
+  sectionTotals = [],
+}) {
   const [override, setOverride] = useState(null);
   const [autoIdx, setAutoIdx] = useState(0);
   const [isAutoPlaying, setIsAutoPlaying] = useState(true);
@@ -1142,9 +1327,18 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
     }
     const candidate = override !== null ? override : defaultSection;
     if (!candidate || candidate === "all") return cyclableSections[0] || "all";
-    const match = data.series.find((s) => sectionKey(s.section) === sectionKey(candidate));
+    const match = data.series.find(
+      (s) => sectionKey(s.section) === sectionKey(candidate),
+    );
     return match ? match.section : cyclableSections[0] || "all";
-  }, [isAutoPlaying, autoIdx, cyclableSections, override, defaultSection, data.series]);
+  }, [
+    isAutoPlaying,
+    autoIdx,
+    cyclableSections,
+    override,
+    defaultSection,
+    data.series,
+  ]);
 
   const handleUserSelect = (val) => {
     if (!val || val === "all") {
@@ -1178,29 +1372,55 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
   const shownPoints = data.points.filter((point) =>
     displayedSeries.some((s) => toNumber(point.values[s.section]) > 0),
   );
+  const chartPoints =
+    shownPoints.length === 1
+      ? [
+          {
+            key: shiftMonthKey(shownPoints[0].key, -1),
+            ...formatTrendMonth(shiftMonthKey(shownPoints[0].key, -1)),
+            values: Object.fromEntries(
+              displayedSeries.map((s) => [s.section, 0]),
+            ),
+          },
+          shownPoints[0],
+          {
+            key: shiftMonthKey(shownPoints[0].key, 1),
+            ...formatTrendMonth(shiftMonthKey(shownPoints[0].key, 1)),
+            values: Object.fromEntries(
+              displayedSeries.map((s) => [s.section, 0]),
+            ),
+          },
+        ]
+      : shownPoints;
 
   if (!data.series.length)
     return (
-      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No monthly section trend yet" />
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description="No monthly section trend yet"
+      />
     );
 
   const width = 720;
-  const height = 112;
+  const height = 160;
   const padX = 30;
-  const padY = 24;
-  const max = shownPoints.length
+  const padY = 32;
+  const max = chartPoints.length
     ? Math.max(
-        ...shownPoints.flatMap((point) =>
+        ...chartPoints.flatMap((point) =>
           displayedSeries.map((item) => toNumber(point.values[item.section])),
         ),
         1,
       )
     : 1;
-  const xStep = shownPoints.length > 1 ? (width - padX * 2) / (shownPoints.length - 1) : 0;
+  const xStep =
+    chartPoints.length > 1 ? (width - padX * 2) / (chartPoints.length - 1) : 0;
 
   const currentSeriesItem = displayedSeries[0];
   const currentTotal = currentSeriesItem
-    ? sectionTotals.find((s) => sectionKey(s.section) === sectionKey(currentSeriesItem.section))?.count
+    ? sectionTotals.find(
+        (s) => sectionKey(s.section) === sectionKey(currentSeriesItem.section),
+      )?.count
     : null;
 
   return (
@@ -1217,18 +1437,24 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
               <i style={{ background: currentSeriesItem.color }} />
               {currentSeriesItem.section}
               {currentTotal != null && (
-                <strong style={{ marginLeft: 3 }}>({formatNumber(currentTotal)} total)</strong>
+                <strong style={{ marginLeft: 3 }}>
+                  ({formatNumber(currentTotal)} total)
+                </strong>
               )}
             </motion.span>
           )}
         </div>
         <Space size={4}>
           {cyclableSections.length > 1 && (
-            <Tooltip title={isAutoPlaying ? "Pause auto-cycle" : "Resume auto-cycle"}>
+            <Tooltip
+              title={isAutoPlaying ? "Pause auto-cycle" : "Resume auto-cycle"}
+            >
               <Button
                 size="small"
                 type="text"
-                icon={isAutoPlaying ? <PauseOutlined /> : <CaretRightOutlined />}
+                icon={
+                  isAutoPlaying ? <PauseOutlined /> : <CaretRightOutlined />
+                }
                 onClick={togglePlay}
                 style={{ fontSize: 11 }}
               />
@@ -1241,16 +1467,17 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
             style={{ minWidth: 180, flexShrink: 0 }}
             showSearch
             filterOption={(input, option) =>
-              String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())
+              String(option?.label ?? "")
+                .toLowerCase()
+                .includes(input.toLowerCase())
             }
             options={[
-              { value: "all", label: isAutoPlaying ? "⟳ Auto-cycling…" : "Auto-cycle All" },
-              ...[
-                ...new Map([
-                  ...data.series.map((s) => [sectionKey(s.section), s.section]),
-                  ...allSections.map((s) => [sectionKey(s), s]),
-                ]).values(),
-              ]
+              {
+                value: "all",
+                label: isAutoPlaying ? "⟳ Auto-cycling…" : "Auto-cycle All",
+              },
+              ...data.series
+                .map((s) => s.section)
                 .sort()
                 .map((s) => ({ value: s, label: s })),
             ]}
@@ -1268,7 +1495,12 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
               }`}
               onClick={() => handleUserSelect(sec)}
               title={sec}
-              style={{ background: sectionKey(sec) === sectionKey(focusSection) ? data.series[i]?.color : undefined }}
+              style={{
+                background:
+                  sectionKey(sec) === sectionKey(focusSection)
+                    ? data.series[i]?.color
+                    : undefined,
+              }}
             />
           ))}
         </div>
@@ -1282,8 +1514,12 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
           exit={{ opacity: 0, y: -8 }}
           transition={{ duration: 0.3 }}
         >
-          {shownPoints.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`No data for ${focusSection}`} style={{ margin: "12px 0" }} />
+          {chartPoints.length === 0 ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={`No data for ${focusSection}`}
+              style={{ margin: "12px 0" }}
+            />
           ) : (
             <svg
               className="trend-chart monthly-section-chart"
@@ -1302,13 +1538,19 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
                 />
               ))}
               {displayedSeries.map((item) => {
-                const points = shownPoints.map((point, index) => {
+                const points = chartPoints.map((point, index) => {
                   const x = padX + index * xStep;
                   const y =
                     height -
                     padY -
-                    (toNumber(point.values[item.section]) / max) * (height - padY * 2);
-                  return { ...point, x, y, count: toNumber(point.values[item.section]) };
+                    (toNumber(point.values[item.section]) / max) *
+                      (height - padY * 2);
+                  return {
+                    ...point,
+                    x,
+                    y,
+                    count: toNumber(point.values[item.section]),
+                  };
                 });
                 return (
                   <g key={item.section}>
@@ -1324,9 +1566,27 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
                     {points.map((point, pidx) => (
                       <g key={`${item.section}-${point.key}`}>
                         {pidx === points.length - 1 && (
-                          <circle cx={point.x} cy={point.y} r="3" fill={item.color} style={{ pointerEvents: "none" }}>
-                            <animate attributeName="r" from="3" to="13" dur="1.8s" repeatCount="indefinite" />
-                            <animate attributeName="opacity" from="0.55" to="0" dur="1.8s" repeatCount="indefinite" />
+                          <circle
+                            cx={point.x}
+                            cy={point.y}
+                            r="3"
+                            fill={item.color}
+                            style={{ pointerEvents: "none" }}
+                          >
+                            <animate
+                              attributeName="r"
+                              from="3"
+                              to="13"
+                              dur="1.8s"
+                              repeatCount="indefinite"
+                            />
+                            <animate
+                              attributeName="opacity"
+                              from="0.55"
+                              to="0"
+                              dur="1.8s"
+                              repeatCount="indefinite"
+                            />
                           </circle>
                         )}
                         {point.count > 0 && (
@@ -1355,7 +1615,7 @@ function MonthlySectionTrendChart({ data, defaultSection = "all", allSections = 
                   </g>
                 );
               })}
-              {shownPoints.map((point, index) => (
+              {chartPoints.map((point, index) => (
                 <text
                   key={point.key}
                   x={padX + index * xStep}
@@ -1383,9 +1643,9 @@ function TrendLineChart({ data }) {
       />
     );
   const width = 720;
-  const height = 122;
+  const height = 178;
   const padX = 30;
-  const padY = 28;
+  const padY = 32;
   const showCumulative = data.some(
     (point) =>
       point.cumulative !== undefined &&
@@ -1466,9 +1726,26 @@ function TrendLineChart({ data }) {
         {points.map((point, idx) => (
           <g key={point.key}>
             {idx === points.length - 1 && (
-              <circle cx={point.x} cy={point.y} r="4" className="trend-dot-pulse">
-                <animate attributeName="r" from="4" to="18" dur="1.8s" repeatCount="indefinite" />
-                <animate attributeName="opacity" from="0.55" to="0" dur="1.8s" repeatCount="indefinite" />
+              <circle
+                cx={point.x}
+                cy={point.y}
+                r="4"
+                className="trend-dot-pulse"
+              >
+                <animate
+                  attributeName="r"
+                  from="4"
+                  to="18"
+                  dur="1.8s"
+                  repeatCount="indefinite"
+                />
+                <animate
+                  attributeName="opacity"
+                  from="0.55"
+                  to="0"
+                  dur="1.8s"
+                  repeatCount="indefinite"
+                />
               </circle>
             )}
             <text
@@ -1529,7 +1806,8 @@ export default function DashboardPage({ publicMode = false }) {
   // When the user logs in, apply their server-saved preferences so the setting
   // persists across logout/login and across different browsers/devices.
   useEffect(() => {
-    const serverSection = user?.preferences?.dashboardSettings?.defaultTrendSection;
+    const serverSection =
+      user?.preferences?.dashboardSettings?.defaultTrendSection;
     if (serverSection !== undefined && serverSection !== null) {
       setDashboardSettings((prev) => {
         if (prev.defaultTrendSection === serverSection) return prev;
@@ -1560,6 +1838,7 @@ export default function DashboardPage({ publicMode = false }) {
   const [error, setError] = useState("");
   const [detail, setDetail] = useState(null);
   const [chartModal, setChartModal] = useState(null);
+  const [avgDaysModalOpen, setAvgDaysModalOpen] = useState(false);
   const [pendingPersonnelOpen, setPendingPersonnelOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [filters, setFilters] = useState({
@@ -1591,11 +1870,7 @@ export default function DashboardPage({ publicMode = false }) {
             ? dashboardApi.getPublicData(visitorIdRef.current).finally(() => {
                 _dashboardRequest[modeKey] = null;
               })
-            : Promise.allSettled([
-                transactionApi.getMonitoringSummary(),
-                dashboardApi.getAnalytics(),
-                personnelApi.getAll(),
-              ]).finally(() => {
+            : dashboardApi.getData().finally(() => {
                 _dashboardRequest[modeKey] = null;
               });
         }
@@ -1618,48 +1893,20 @@ export default function DashboardPage({ publicMode = false }) {
           return;
         }
 
-        const [monitoringResult, transactionSummaryResult, personnelResult] =
-          await _dashboardRequest[modeKey];
-        if (
-          monitoringResult.status === "rejected" &&
-          transactionSummaryResult.status === "rejected" &&
-          !hasCache
-        ) {
-          throw monitoringResult.reason || transactionSummaryResult.reason;
-        }
-
+        const dashboardResult = await _dashboardRequest[modeKey];
+        const privateData = dashboardResult.data || {};
         const nextData = {
-          monitoringRows:
-            monitoringResult.status === "fulfilled"
-              ? monitoringResult.value.data.data || []
-              : _dashboardCache[modeKey]?.monitoringRows || [],
-          personnelRows:
-            personnelResult.status === "fulfilled"
-              ? personnelResult.value.data.data || []
-              : _dashboardCache[modeKey]?.personnelRows || [],
-          transactionSummary:
-            transactionSummaryResult.status === "fulfilled"
-              ? {
-                  ...EMPTY_TRANSACTION_SUMMARY,
-                  ...(transactionSummaryResult.value.data || {}),
-                }
-              : _dashboardCache[modeKey]?.transactionSummary ||
-                EMPTY_TRANSACTION_SUMMARY,
+          monitoringRows: privateData.monitoringRows || [],
+          personnelRows: [],
+          transactionSummary: {
+            ...EMPTY_TRANSACTION_SUMMARY,
+            ...(privateData.transactionSummary || {}),
+          },
         };
 
         if (runId !== dashboardRunRef.current) return;
         saveSessionDashboardCache(nextData, publicMode);
         setDashboardData(nextData);
-
-        if (
-          (monitoringResult.status === "rejected" ||
-            transactionSummaryResult.status === "rejected") &&
-          !silent
-        ) {
-          messageApi.warning(
-            "Showing partial dashboard analytics while one data source is unavailable.",
-          );
-        }
       } catch (err) {
         const msg = getApiMessage(err, "Failed to load dashboard analytics.");
         if (_dashboardCache[modeKey]) {
@@ -1689,7 +1936,10 @@ export default function DashboardPage({ publicMode = false }) {
     const refreshIfVisible = () => {
       if (!document.hidden) loadDashboard({ forceRefresh: true, silent: true });
     };
-    const intervalId = window.setInterval(refreshIfVisible, DASHBOARD_REFRESH_MS);
+    const intervalId = window.setInterval(
+      refreshIfVisible,
+      DASHBOARD_REFRESH_MS,
+    );
     window.addEventListener("embr3:iis-monitoring-summary-changed", refresh);
     window.addEventListener("embr3:iis-transactions-changed", refresh);
     window.addEventListener("focus", refreshIfVisible);
@@ -1709,23 +1959,62 @@ export default function DashboardPage({ publicMode = false }) {
   }, [loadDashboard]);
 
   const analytics = useMemo(() => {
-    const allMonitoringDetails = dashboardData.monitoringRows
-      .map((row) => {
+    const rawMonitoringDetails = dashboardData.monitoringRows.map((row) => {
       const history = getPastHistory(row);
       const latest = history[history.length - 1] || null;
       const previous = history[history.length - 2] || null;
+      const section = sectionName(normalizeSection(row.section));
       const current = toNumber(latest?.count ?? row.latestPendingCount);
       return {
         key: row.summaryKey || row._id || row.employeeName,
         employeeName: row.employeeName || "Unassigned employee",
         division: row.division || "Unassigned",
-        divisionCode: divisionCode(row.division),
-        section: sectionName(normalizeSection(row.section)),
+        divisionCode: divisionCode(row.division, section),
+        section,
         current,
         previous: toNumber(previous?.count),
         averageDays: toNumber(row.averageDaysFromLastActed),
         averageWeight: current,
         latestDate: latest?.date || row.latestPendingDate,
+        history,
+      };
+    });
+    const detailMap = new Map();
+    rawMonitoringDetails.forEach((row) => {
+      const key = normalizeName(row.employeeName) || row.key;
+      if (!detailMap.has(key)) {
+        detailMap.set(key, { ...row, key, history: [], current: 0, previous: 0 });
+      }
+      const target = detailMap.get(key);
+      target.employeeName = target.employeeName || row.employeeName;
+      target.division = target.division && target.division !== "Unassigned" ? target.division : row.division;
+      target.divisionCode = target.divisionCode && target.divisionCode !== "OTHER" ? target.divisionCode : row.divisionCode;
+      target.section = target.section && target.section !== "Unassigned" ? target.section : row.section;
+      target.averageDays = Math.max(toNumber(target.averageDays), toNumber(row.averageDays));
+      target.history.push(...row.history);
+    });
+    const allMonitoringDetails = [...detailMap.values()].map((row) => {
+      const historyByDate = new Map();
+      row.history.forEach((entry) => {
+        if (!entry?.date) return;
+        const key = new Date(entry.date).toISOString().slice(0, 10);
+        const existing = historyByDate.get(key);
+        const count = toNumber(entry.count);
+        if (existing && toNumber(existing.count) >= count) return;
+        const nextEntry = { ...entry, count };
+        historyByDate.set(key, nextEntry);
+      });
+      const history = [...historyByDate.values()]
+        .sort((left, right) => new Date(left.date) - new Date(right.date));
+      const latest = history[history.length - 1] || null;
+      const previous = history[history.length - 2] || null;
+      const current = toNumber(latest?.count);
+      return {
+        ...row,
+        current,
+        previous: toNumber(previous?.count),
+        averageWeight: current,
+        latestDate: latest?.date || row.latestDate,
         history,
       };
     });
@@ -1755,7 +2044,7 @@ export default function DashboardPage({ publicMode = false }) {
         [
           ...allMonitoringDetails.map((row) => row.section),
           ...normalizedTransactionSections.map((row) => row.section),
-          ...monthlyTrendSections,
+          ...monthlyTrendSections.map((section) => sectionName(normalizeSection(section))),
         ].filter(Boolean),
       ),
     ].sort();
@@ -1805,13 +2094,98 @@ export default function DashboardPage({ publicMode = false }) {
     );
     const grandAverageCount = grandAverageRows.length;
     const grandAverageDays = grandAverageCount
-      ? grandAverageRows.reduce((sum, row) => sum + row.averageDays, 0) / grandAverageCount
+      ? grandAverageRows.reduce((sum, row) => sum + row.averageDays, 0) /
+        grandAverageCount
       : 0;
+    const historyDateMap = new Map();
+    allMonitoringDetails.forEach((row) => {
+      const employeeKey =
+        row.key ||
+        normalizeName(`${row.employeeName}:${row.section}:${row.division}`);
+      row.history.forEach((entry) => {
+        if (!entry?.date) return;
+        const key = new Date(entry.date).toISOString().slice(0, 10);
+        if (!historyDateMap.has(key)) {
+          historyDateMap.set(key, {
+            key,
+            date: entry.date,
+            employees: new Map(),
+          });
+        }
+        const point = historyDateMap.get(key);
+        const count = toNumber(entry.count);
+        const existing = point.employees.get(employeeKey);
+        if (!existing || count > existing.count) {
+          point.employees.set(employeeKey, {
+            count,
+            averageDays: toNumber(row.averageDays),
+          });
+        }
+      });
+    });
+    const grandAverageHistory = [...historyDateMap.values()]
+      .map((point) => {
+        const employees = [...point.employees.values()];
+        const pendingEmployees = employees.filter(
+          (employee) => employee.count > 0,
+        );
+        const totalPending = pendingEmployees.reduce(
+          (sum, employee) => sum + employee.count,
+          0,
+        );
+        const averageRows = pendingEmployees.filter(
+          (employee) => employee.averageDays > 0,
+        );
+        const averageDays = averageRows.length
+          ? averageRows.reduce(
+              (sum, employee) => sum + employee.averageDays,
+              0,
+            ) / averageRows.length
+          : 0;
+        return {
+          key: point.key,
+          date: point.date,
+          totalPending,
+          personnel: pendingEmployees.length,
+          averageDays,
+          averageStatus: getAverageStatus(averageDays),
+        };
+      })
+      .sort((left, right) => new Date(right.date) - new Date(left.date));
+    const currentGrandSnapshot = grandAverageHistory[0] || null;
+    const previousGrandSnapshot = grandAverageHistory[1] || null;
 
     const transactionSections = normalizedTransactionSections
       .filter(
         (row) => filters.section === "all" || row.section === filters.section,
       )
+      .sort((left, right) => right.count - left.count);
+    const hasActiveFilters =
+      filters.division !== "all" ||
+      filters.section !== "all" ||
+      filters.risk !== "all";
+    const filteredSectionKeys = new Set(
+      monitoringDetails.map((row) => sectionKey(row.section)),
+    );
+    const transactionTypes = (transactionSummary.transactionTypes || [])
+      .map((row) => {
+        const sectionCounts = row.sections || {};
+        const filteredCount = Object.entries(sectionCounts).reduce(
+          (sum, [section, count]) =>
+            filteredSectionKeys.has(sectionKey(section))
+              ? sum + toNumber(count)
+              : sum,
+          0,
+        );
+        return {
+          key: row.key || row.type || "Unspecified",
+          type: row.type || row.key || "Unspecified",
+          count: hasActiveFilters ? filteredCount : toNumber(row.count),
+          latest: row.latest || 0,
+          sections: sectionCounts,
+        };
+      })
+      .filter((row) => row.count > 0)
       .sort((left, right) => right.count - left.count);
 
     const trend = (transactionSummary.trend || []).reduce((acc, month) => {
@@ -1857,10 +2231,14 @@ export default function DashboardPage({ publicMode = false }) {
       averageDays,
       grandAverageDays,
       grandAverageCount,
+      grandAverageHistory,
+      currentGrandSnapshot,
+      previousGrandSnapshot,
       filterOptions: { sections: sectionOptions },
       trend,
       monthlySectionTrend,
       transactionSections,
+      transactionTypes,
       latestTransactionSectionTime,
       latestTime,
       latestCountDate,
@@ -1879,18 +2257,27 @@ export default function DashboardPage({ publicMode = false }) {
   const detailColumns =
     detail?.type === "transactions"
       ? [
-          { title: "Section", dataIndex: "section", key: "section" },
+          {
+            title: "Section",
+            dataIndex: "section",
+            key: "section",
+            sorter: (a, b) =>
+              String(a.section || "").localeCompare(String(b.section || "")),
+          },
           {
             title: "Transactions",
             dataIndex: "count",
             key: "count",
             align: "right",
+            defaultSortOrder: "descend",
+            sorter: (a, b) => toNumber(a.count) - toNumber(b.count),
             render: formatNumber,
           },
           {
             title: "Latest Activity",
             dataIndex: "latest",
             key: "latest",
+            sorter: (a, b) => safeDateTime(a.latest) - safeDateTime(b.latest),
             render: (value) => formatDate(value),
           },
         ]
@@ -1899,13 +2286,24 @@ export default function DashboardPage({ publicMode = false }) {
             title: "Personnel",
             dataIndex: "employeeName",
             key: "employeeName",
+            sorter: (a, b) =>
+              String(a.employeeName || "").localeCompare(
+                String(b.employeeName || ""),
+              ),
           },
-          { title: "Section", dataIndex: "section", key: "section" },
+          {
+            title: "Section",
+            dataIndex: "section",
+            key: "section",
+            sorter: (a, b) =>
+              String(a.section || "").localeCompare(String(b.section || "")),
+          },
           {
             title: "Current",
             dataIndex: "current",
             key: "current",
             align: "right",
+            sorter: (a, b) => toNumber(a.current) - toNumber(b.current),
             render: formatNumber,
           },
           {
@@ -1913,6 +2311,7 @@ export default function DashboardPage({ publicMode = false }) {
             dataIndex: "previous",
             key: "previous",
             align: "right",
+            sorter: (a, b) => toNumber(a.previous) - toNumber(b.previous),
             render: formatNumber,
           },
           {
@@ -1931,6 +2330,8 @@ export default function DashboardPage({ publicMode = false }) {
             dataIndex: "averageDays",
             key: "averageDays",
             align: "right",
+            defaultSortOrder: "descend",
+            sorter: (a, b) => toNumber(a.averageDays) - toNumber(b.averageDays),
             render: (value) => `${toNumber(value).toFixed(1)}d`,
           },
         ];
@@ -1946,13 +2347,23 @@ export default function DashboardPage({ publicMode = false }) {
     "#c2410c",
   ];
 
-  const logDashboardAction = useCallback((action, details, meta = {}) => {
-    const payload = publicMode
-      ? { action: `dashboard.public.${action}`, details, visitorId: visitorIdRef.current, meta }
-      : { action: `dashboard.${action}`, details, meta };
-    const request = publicMode ? dashboardApi.logPublicAction(payload) : dashboardApi.logAction(payload);
-    request.catch(() => {});
-  }, [publicMode]);
+  const logDashboardAction = useCallback(
+    (action, details, meta = {}) => {
+      const payload = publicMode
+        ? {
+            action: `dashboard.public.${action}`,
+            details,
+            visitorId: visitorIdRef.current,
+            meta,
+          }
+        : { action: `dashboard.${action}`, details, meta };
+      const request = publicMode
+        ? dashboardApi.logPublicAction(payload)
+        : dashboardApi.logAction(payload);
+      request.catch(() => {});
+    },
+    [publicMode],
+  );
 
   const buildDashboardCsvRows = () => [
     {
@@ -1979,6 +2390,13 @@ export default function DashboardPage({ publicMode = false }) {
     ...analytics.transactionSections.map((row) => ({
       category: "Transactions by Section",
       item: row.section,
+      value: row.count,
+      previous: "",
+      latest: formatDate(row.latest),
+    })),
+    ...analytics.transactionTypes.map((row) => ({
+      category: "Transactions by Document Type",
+      item: row.type,
       value: row.count,
       previous: "",
       latest: formatDate(row.latest),
@@ -2013,7 +2431,9 @@ export default function DashboardPage({ publicMode = false }) {
       }));
 
   const handleExportCsv = () => {
-    const rows = publicMode ? buildPersonnelSummaryCsvRows() : buildDashboardCsvRows();
+    const rows = publicMode
+      ? buildPersonnelSummaryCsvRows()
+      : buildDashboardCsvRows();
     if (!rows.length) {
       messageApi.warning("No dashboard data is available for export yet.");
       return;
@@ -2022,20 +2442,37 @@ export default function DashboardPage({ publicMode = false }) {
       ? `iis-personnel-summary-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`
       : `iis-dashboard-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
     downloadCsv(rows, filename);
-    logDashboardAction("export_csv", publicMode ? "Public dashboard personnel CSV exported" : "Dashboard CSV exported", { rowCount: rows.length });
+    logDashboardAction(
+      "export_csv",
+      publicMode
+        ? "Public dashboard personnel CSV exported"
+        : "Dashboard CSV exported",
+      { rowCount: rows.length },
+    );
     messageApi.success("CSV exported.");
   };
 
   const handleShareEmail = () => {
     const publicUrl = `${window.location.origin}/dashboard-public`;
     const subject = encodeURIComponent("EMBR3 IIS Monitoring Dashboard");
-    const body = encodeURIComponent(`Please review the public IIS monitoring dashboard: ${publicUrl}`);
-    logDashboardAction("share_email", publicMode ? "Public dashboard email share opened" : "Dashboard email share opened", { targetUrl: publicUrl });
+    const body = encodeURIComponent(
+      `Please review the public IIS monitoring dashboard: ${publicUrl}`,
+    );
+    logDashboardAction(
+      "share_email",
+      publicMode
+        ? "Public dashboard email share opened"
+        : "Dashboard email share opened",
+      { targetUrl: publicUrl },
+    );
     window.location.href = `mailto:?subject=${subject}&body=${body}`;
   };
 
   const openDashboardTour = useCallback(() => {
-    logDashboardAction("tour_start", publicMode ? "Public dashboard tour started" : "Dashboard tour started");
+    logDashboardAction(
+      "tour_start",
+      publicMode ? "Public dashboard tour started" : "Dashboard tour started",
+    );
     setTourOpen(true);
   }, [logDashboardAction, publicMode]);
 
@@ -2054,30 +2491,70 @@ export default function DashboardPage({ publicMode = false }) {
   const tourSteps = [
     {
       title: "Dashboard Snapshot",
-      description: "The latest public IIS monitoring totals and update date are shown here.",
+      description:
+        "The latest public IIS monitoring totals and update date are shown here.",
       target: () => document.querySelector('[data-dashboard-tour="header"]'),
     },
     {
       title: "Filters",
-      description: "Narrow the public dashboard by division, section, or pending level.",
+      description:
+        "Narrow the public dashboard by division, section, or pending level.",
       target: () => document.querySelector('[data-dashboard-tour="filters"]'),
     },
     {
       title: "KPI Cards",
-      description: "Open each card to inspect the summarized section details behind the number.",
+      description:
+        "Open each card to inspect the summarized section details behind the number.",
       target: () => document.querySelector('[data-dashboard-tour="kpis"]'),
     },
     {
       title: "Charts",
-      description: "Use the chart expand buttons to view larger tables and trend details.",
+      description:
+        "Use the chart expand buttons to view larger tables and trend details.",
       target: () => document.querySelector('[data-dashboard-tour="charts"]'),
     },
     {
       title: "Share and Export",
-      description: "Share the public link by email or export the current dashboard dataset as CSV.",
+      description:
+        "Share the public link by email or export the current dashboard dataset as CSV.",
       target: () => document.querySelector('[data-dashboard-tour="actions"]'),
     },
   ].filter(Boolean);
+
+  const dashboardHealthItems = useMemo(() => {
+    const items = [];
+    if (error) {
+      items.push({
+        key: "load-error",
+        type: "error",
+        title: "Dashboard data refresh failed",
+        detail: error,
+      });
+    }
+
+    const history = analytics.grandAverageHistory || [];
+    for (let index = 0; index < Math.min(history.length - 1, 8); index += 1) {
+      const current = history[index];
+      const previous = history[index + 1];
+      const currentTotal = toNumber(current?.totalPending);
+      const previousTotal = toNumber(previous?.totalPending);
+      if (!currentTotal || !previousTotal) continue;
+      const delta = currentTotal - previousTotal;
+      const ratio = currentTotal / Math.max(previousTotal, 1);
+      const isSpike = ratio >= 1.8 && Math.abs(delta) >= 1000;
+      const isDrop = ratio <= 0.45 && Math.abs(delta) >= 1000;
+      if (!isSpike && !isDrop) continue;
+      items.push({
+        key: `snapshot-${current.key || current.date}`,
+        type: "warning",
+        title: isSpike ? "Snapshot spike detected" : "Snapshot drop detected",
+        detail: `${formatDate(current.date)} changed by ${delta > 0 ? "+" : ""}${formatNumber(delta)} pending IIS compared with ${formatDate(previous.date)}.`,
+      });
+      break;
+    }
+
+    return items;
+  }, [analytics.grandAverageHistory, error]);
 
   return (
     <>
@@ -2108,6 +2585,7 @@ export default function DashboardPage({ publicMode = false }) {
               value={analytics.grandAverageDays}
               count={analytics.grandAverageCount}
               loading={loading}
+              onClick={() => setAvgDaysModalOpen(true)}
             />
             <Select
               size="small"
@@ -2127,7 +2605,9 @@ export default function DashboardPage({ publicMode = false }) {
               onChange={(value) => setFilter("section", value)}
               options={[
                 { value: "all", label: "All Sections" },
-                ...buildGroupedSectionOptions(analytics.filterOptions?.sections || []),
+                ...buildGroupedSectionOptions(
+                  analytics.filterOptions?.sections || [],
+                ),
               ]}
             />
             <Select
@@ -2137,37 +2617,55 @@ export default function DashboardPage({ publicMode = false }) {
               options={RISK_OPTIONS}
             />
           </div>
-          <Space size={6} wrap className="dashboard-header-action-bar" data-dashboard-tour="actions">
+          <Space
+            size={6}
+            wrap
+            className="dashboard-header-action-bar"
+            data-dashboard-tour="actions"
+          >
             <Tooltip title="Share public dashboard link via email">
-              <Button icon={<MailOutlined />} onClick={handleShareEmail}>
-                Share
-              </Button>
+              <Button icon={<MailOutlined />} onClick={handleShareEmail} />
             </Tooltip>
             <Tooltip title="Export dashboard data as CSV">
-              <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
-                Export
-              </Button>
+              <Button icon={<DownloadOutlined />} onClick={handleExportCsv} />
             </Tooltip>
             <Button
               icon={<ReloadOutlined />}
               loading={loading}
               onClick={() => loadDashboard({ forceRefresh: true })}
-            >
-              Refresh
-            </Button>
+            />
           </Space>
         </motion.div>
 
-        {error && (
-          <Alert
-            type="error"
-            showIcon
-            message={error}
-            style={{ marginBottom: 12 }}
-          />
+        {dashboardHealthItems.length > 0 && (
+          <Card
+            size="small"
+            className="dashboard-health-card"
+            title={
+              <Space size={6}>
+                <WarningOutlined />
+                <span>Dashboard Data Watch</span>
+              </Space>
+            }
+          >
+            <div className="dashboard-health-list">
+              {dashboardHealthItems.map((item) => (
+                <Alert
+                  key={item.key}
+                  type={item.type}
+                  showIcon
+                  message={item.title}
+                  description={item.detail}
+                />
+              ))}
+            </div>
+          </Card>
         )}
 
-        <div className="dashboard-tile-grid dashboard-tile-grid-compact" data-dashboard-tour="kpis">
+        <div
+          className="dashboard-tile-grid dashboard-tile-grid-compact"
+          data-dashboard-tour="kpis"
+        >
           <motion.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -2319,6 +2817,30 @@ export default function DashboardPage({ publicMode = false }) {
             )}
           </Card>
           <Card
+            className="dashboard-card dashboard-chart-card compact-chart-card dashboard-document-type-card"
+            title={
+              <Space>
+                <FileTextOutlined /> IIS Transactions per Document Type
+              </Space>
+            }
+            extra={
+              <Tooltip title="View full details">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ExpandAltOutlined />}
+                  onClick={() => setChartModal("documentTypes")}
+                />
+              </Tooltip>
+            }
+          >
+            {loading && !analytics.transactionTypes.length ? (
+              <Skeleton active paragraph={{ rows: 6 }} />
+            ) : (
+              <DocumentTypeChart data={analytics.transactionTypes} />
+            )}
+          </Card>
+          <Card
             className="dashboard-card compact-chart-card dashboard-trends-card"
             title={
               <Space>
@@ -2380,7 +2902,6 @@ export default function DashboardPage({ publicMode = false }) {
               <MonthlySectionTrendChart
                 data={analytics.monthlySectionTrend}
                 defaultSection={dashboardSettings.defaultTrendSection}
-                allSections={analytics.filterOptions.sections}
                 sectionTotals={analytics.transactionSections}
               />
             )}
@@ -2395,7 +2916,9 @@ export default function DashboardPage({ publicMode = false }) {
             extra={
               <Space size={6}>
                 {publicMode ? (
-                  <Tag color="blue" style={{ margin: 0 }}>Public Summary</Tag>
+                  <Tag color="blue" style={{ margin: 0 }}>
+                    Public Summary
+                  </Tag>
                 ) : (
                   <Button
                     size="small"
@@ -2409,7 +2932,11 @@ export default function DashboardPage({ publicMode = false }) {
                 <Tooltip title="View all pending personnel">
                   <Button
                     aria-label="View all pending personnel"
-                    disabled={!analytics.monitoringDetails.some((row) => row.current > 0)}
+                    disabled={
+                      !analytics.monitoringDetails.some(
+                        (row) => row.current > 0,
+                      )
+                    }
                     icon={<EyeOutlined />}
                     onClick={() => setPendingPersonnelOpen(true)}
                     size="small"
@@ -2488,6 +3015,130 @@ export default function DashboardPage({ publicMode = false }) {
         open={pendingPersonnelOpen}
         onClose={() => setPendingPersonnelOpen(false)}
       />
+
+      <Modal
+        title={null}
+        open={avgDaysModalOpen}
+        onCancel={() => setAvgDaysModalOpen(false)}
+        footer={
+          <Button onClick={() => setAvgDaysModalOpen(false)}>Close</Button>
+        }
+        width={1000}
+        className="dashboard-detail-modal avg-days-history-modal"
+      >
+        <div
+          className="dashboard-detail-hero"
+          style={{ "--detail-color": "#7c3aed" }}
+        >
+          <span className="dashboard-detail-icon">
+            <FieldTimeOutlined />
+          </span>
+          <div>
+            <Text className="dashboard-title-eyebrow">
+              Grand Average Details
+            </Text>
+            <h2>Grand Avg. Days Acted Upon</h2>
+            <Text type="secondary">
+              {formatNumber(analytics.grandAverageCount)} personnel included
+            </Text>
+          </div>
+        </div>
+        <div className="dashboard-detail-stats">
+          <div>
+            <Text type="secondary">Current Avg.</Text>
+            <strong>{analytics.grandAverageDays.toFixed(1)}d</strong>
+            <Tag color={getAverageStatus(analytics.grandAverageDays).color}>
+              {getAverageStatus(analytics.grandAverageDays).label}
+            </Tag>
+          </div>
+          <div>
+            <Text type="secondary">Previous Avg.</Text>
+            <strong>
+              {toNumber(analytics.previousGrandSnapshot?.averageDays).toFixed(
+                1,
+              )}
+              d
+            </strong>
+            <Tag
+              color={
+                analytics.previousGrandSnapshot?.averageStatus?.color ||
+                "default"
+              }
+            >
+              {analytics.previousGrandSnapshot?.averageStatus?.label ||
+                "No Data"}
+            </Tag>
+          </div>
+          <div>
+            <Text type="secondary">Latest Pending</Text>
+            <strong>
+              {formatNumber(analytics.currentGrandSnapshot?.totalPending || 0)}
+            </strong>
+          </div>
+          <div>
+            <Text type="secondary">Previous Pending</Text>
+            <strong>
+              {formatNumber(analytics.previousGrandSnapshot?.totalPending || 0)}
+            </strong>
+          </div>
+        </div>
+        <div className="dashboard-detail-section-only">
+          <Table
+            size="small"
+            dataSource={analytics.grandAverageHistory}
+            rowKey="key"
+            columns={[
+              {
+                title: "Snapshot",
+                dataIndex: "date",
+                key: "date",
+                defaultSortOrder: "descend",
+                sorter: (a, b) => new Date(a.date) - new Date(b.date),
+                render: (value) => formatDate(value),
+              },
+              {
+                title: "Total Pending",
+                dataIndex: "totalPending",
+                key: "totalPending",
+                align: "right",
+                sorter: (a, b) =>
+                  toNumber(a.totalPending) - toNumber(b.totalPending),
+                render: formatNumber,
+              },
+              {
+                title: "Avg. Days",
+                dataIndex: "averageDays",
+                key: "averageDays",
+                align: "right",
+                sorter: (a, b) =>
+                  toNumber(a.averageDays) - toNumber(b.averageDays),
+                render: (value, row) => (
+                  <Space size={6}>
+                    <span>{toNumber(value).toFixed(1)}d</span>
+                    <Tag color={row.averageStatus?.color || "default"}>
+                      {row.averageStatus?.label || "No Data"}
+                    </Tag>
+                  </Space>
+                ),
+              },
+              {
+                title: "Personnel With Pending",
+                dataIndex: "personnel",
+                key: "personnel",
+                align: "right",
+                sorter: (a, b) => toNumber(a.personnel) - toNumber(b.personnel),
+                render: formatNumber,
+              },
+            ]}
+            pagination={{
+              pageSize: 8,
+              showSizeChanger: true,
+              pageSizeOptions: ["8", "15", "30", "50"],
+            }}
+            scroll={{ x: 720 }}
+          />
+        </div>
+      </Modal>
 
       <Modal
         title={null}
@@ -2591,7 +3242,13 @@ export default function DashboardPage({ publicMode = false }) {
               rowKey={(row) => row.key || row.employeeName || row.section}
               dataSource={detail.rows || []}
               columns={detailColumns}
-              pagination={{ pageSize: 8, showSizeChanger: true }}
+              pagination={{
+                pageSize: 8,
+                showSizeChanger: true,
+                pageSizeOptions: ["8", "15", "30", "50"],
+                showTotal: (total, range) =>
+                  `${range[0]}-${range[1]} of ${total}`,
+              }}
               scroll={{ x: 760 }}
               className="dashboard-detail-table"
             />
@@ -2617,7 +3274,8 @@ export default function DashboardPage({ publicMode = false }) {
                 <strong>Latest IIS Transactions per Section</strong>
               </Space>
               <Text type="secondary" style={{ fontSize: 11 }}>
-                Latest upload: {formatDate(analytics.latestTransactionSectionTime)}
+                Latest upload:{" "}
+                {formatDate(analytics.latestTransactionSectionTime)}
               </Text>
             </div>
             <SectionCountChart data={analytics.transactionSections} />
@@ -2648,7 +3306,13 @@ export default function DashboardPage({ publicMode = false }) {
                   render: (v) => formatDate(v) || "—",
                 },
               ]}
-              pagination={{ pageSize: 15, showSizeChanger: true }}
+              pagination={{
+                pageSize: 15,
+                showSizeChanger: true,
+                pageSizeOptions: ["15", "30", "50", "100"],
+                showTotal: (total, range) =>
+                  `${range[0]}-${range[1]} of ${total}`,
+              }}
               style={{ marginTop: 14 }}
             />
           </div>
@@ -2697,7 +3361,69 @@ export default function DashboardPage({ publicMode = false }) {
                   render: (v) => `${toNumber(v).toFixed(1)}d`,
                 },
               ]}
-              pagination={{ pageSize: 15, showSizeChanger: true }}
+              pagination={{
+                pageSize: 15,
+                showSizeChanger: true,
+                pageSizeOptions: ["15", "30", "50", "100"],
+                showTotal: (total, range) =>
+                  `${range[0]}-${range[1]} of ${total}`,
+              }}
+              style={{ marginTop: 14 }}
+            />
+          </div>
+        )}
+
+        {chartModal === "documentTypes" && (
+          <div>
+            <div className="chart-modal-header">
+              <Space>
+                <FileTextOutlined />
+                <strong>IIS Transactions per Document Type</strong>
+              </Space>
+              {analytics.latestTransactionSectionTime ? (
+                <Text type="secondary" style={{ fontSize: 11 }}>
+                  As of {formatDate(analytics.latestTransactionSectionTime)}
+                </Text>
+              ) : null}
+            </div>
+            <div className="document-type-modal-chart-scroll">
+              <DocumentTypeChart data={analytics.transactionTypes} />
+            </div>
+            <Table
+              size="small"
+              dataSource={analytics.transactionTypes}
+              rowKey={(row) => row.key || row.type}
+              columns={[
+                {
+                  title: "Document Type",
+                  dataIndex: "type",
+                  key: "type",
+                  sorter: (a, b) => a.type.localeCompare(b.type),
+                },
+                {
+                  title: "Transactions",
+                  dataIndex: "count",
+                  key: "count",
+                  align: "right",
+                  defaultSortOrder: "descend",
+                  sorter: (a, b) => toNumber(a.count) - toNumber(b.count),
+                  render: formatNumber,
+                },
+                {
+                  title: "Latest Activity",
+                  dataIndex: "latest",
+                  key: "latest",
+                  render: (value) => formatDate(value),
+                },
+              ]}
+              pagination={{
+                pageSize: 15,
+                showSizeChanger: true,
+                pageSizeOptions: ["15", "30", "50", "100"],
+                showTotal: (total, range) =>
+                  `${range[0]}-${range[1]} of ${total}`,
+              }}
+              scroll={{ x: 640 }}
               style={{ marginTop: 14 }}
             />
           </div>
@@ -2757,12 +3483,13 @@ export default function DashboardPage({ publicMode = false }) {
                 </Text>
               ) : null}
             </div>
-            <MonthlySectionTrendChart
-              data={analytics.monthlySectionTrend}
-              defaultSection={dashboardSettings.defaultTrendSection}
-              allSections={analytics.filterOptions.sections}
-              sectionTotals={analytics.transactionSections}
-            />
+            <div className="section-trend-modal-chart-scroll">
+              <MonthlySectionTrendChart
+                data={analytics.monthlySectionTrend}
+                defaultSection={dashboardSettings.defaultTrendSection}
+                sectionTotals={analytics.transactionSections}
+              />
+            </div>
             <Table
               size="small"
               dataSource={analytics.monthlySectionTrend.points}
@@ -2789,7 +3516,13 @@ export default function DashboardPage({ publicMode = false }) {
                   },
                 })),
               ]}
-              pagination={{ pageSize: 15, showSizeChanger: true }}
+              pagination={{
+                pageSize: 15,
+                showSizeChanger: true,
+                pageSizeOptions: ["15", "30", "50", "100"],
+                showTotal: (total, range) =>
+                  `${range[0]}-${range[1]} of ${total}`,
+              }}
               scroll={{ x: "max-content" }}
               style={{ marginTop: 14 }}
             />

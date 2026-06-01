@@ -52,6 +52,7 @@ import {
   Typography,
 } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import Swal from "sweetalert2";
 import { addAppNotification } from "../utils/appNotifications.js";
 import {
@@ -512,7 +513,7 @@ function SystemStatusTab() {
               style={{ width: 240 }}
               onChange={saveSourceMode}
               options={[
-                { value: "excel", label: "Excel Uploading" },
+                { value: "excel", label: "Stored Monitoring Data" },
                 { value: "iis", label: "IIS Transaction Monitoring" },
               ]}
             />
@@ -523,7 +524,7 @@ function SystemStatusTab() {
           <Text type="secondary" style={{ fontSize: 11 }}>
             {sourceConfig.mode === "iis"
               ? "Upload controls are disabled. Latest transaction data is fetched from IIS Transaction Monitoring."
-              : "Upload Extracted Data remains the active source for IIS transactions and monitoring summaries."}
+              : "The dashboard uses stored monitoring summaries and transaction records."}
           </Text>
           {sourceConfig.updatedAt && (
             <Text type="secondary" style={{ fontSize: 10 }}>
@@ -3560,8 +3561,14 @@ const TAB_DEFS = [
 ];
 
 export default function DeveloperManagerPage() {
+  const location = useLocation();
   const [tabsCollapsed, setTabsCollapsed] = useState(false);
-  const [activeTab, setActiveTab] = useState("system");
+  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(location.search).get("tab") || "system");
+
+  useEffect(() => {
+    const tab = new URLSearchParams(location.search).get("tab");
+    if (tab && TAB_DEFS.some((def) => def.key === tab)) setActiveTab(tab);
+  }, [location.search]);
 
   const tabs = useMemo(
     () =>

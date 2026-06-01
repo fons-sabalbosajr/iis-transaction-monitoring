@@ -16,6 +16,9 @@ const AUTHENTICATED_ACTIONS = new Set([
   'dashboard.export_csv',
   'dashboard.tour_start'
 ]);
+const DASHBOARD_PAYLOAD_TTL_MS = 45 * 1000;
+let dashboardPayloadCache = null;
+let dashboardPayloadRequest = null;
 
 const mergeNormalizedSections = (sections = {}) => {
   const merged = {};
@@ -54,7 +57,7 @@ const workbookTrend = (monthlyTotals = [], uploadBatch = null) => {
   return points.sort((left, right) => left.key.localeCompare(right.key));
 };
 
-const buildDashboardAnalyticsPayload = async () => {
+const buildDashboardAnalyticsPayloadFresh = async () => {
   const [analytics, weeklyHistory, unitHistory, dataViz] = await Promise.all([
     getCachedIisAnalytics(),
     loadWeeklyHistory(),
@@ -72,7 +75,7 @@ const buildDashboardAnalyticsPayload = async () => {
     || null;
   const totalTransactions = useUploadBatch ? uploadBatch.count : (useWorkbook ? weeklyHistory.latestTotal : analytics.totalTransactions);
   const previousTotalTransactions = useUploadBatch && useWorkbook ? weeklyHistory.latestTotal : (useWorkbook ? weeklyHistory.previousTotal : analytics.previousTotalTransactions || 0);
-  const rawUnitTrend = useUploadBatch ? analytics.unitTrend : (useWorkbook ? unitHistory.snapshots : analytics.unitTrend);
+  const rawUnitTrend = useWorkbook ? unitHistory.snapshots : analytics.unitTrend;
   const unitTrend = rawUnitTrend.map((point) => ({
     ...point,
     sections: mergeNormalizedSections(point.sections),
@@ -89,6 +92,13 @@ const buildDashboardAnalyticsPayload = async () => {
     sectionMap.set(key, existing);
   });
   const transactionSections = [...sectionMap.values()]
+    .filter((row) => row.count > 0)
+    .sort((a, b) => b.count - a.count);
+  const transactionTypes = (analytics.transactionTypes || [])
+    .map((row) => ({
+      ...row,
+      sections: mergeNormalizedSections(row.sections || {}),
+    }))
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count);
   const trend = useWorkbook
@@ -113,8 +123,26 @@ const buildDashboardAnalyticsPayload = async () => {
       trend,
       unitTrend,
       transactionSections,
+      transactionTypes,
     }
   };
+};
+
+const buildDashboardAnalyticsPayload = async () => {
+  if (dashboardPayloadCache && Date.now() - dashboardPayloadCache.createdAt < DASHBOARD_PAYLOAD_TTL_MS) {
+    return dashboardPayloadCache.value;
+  }
+  if (!dashboardPayloadRequest) {
+    dashboardPayloadRequest = buildDashboardAnalyticsPayloadFresh()
+      .then((value) => {
+        dashboardPayloadCache = { value, createdAt: Date.now() };
+        return value;
+      })
+      .finally(() => {
+        dashboardPayloadRequest = null;
+      });
+  }
+  return dashboardPayloadRequest;
 };
 
 const sanitizeLogMeta = (meta = {}) => Object.fromEntries(
@@ -186,6 +214,15 @@ export const getDashboardAnalytics = async (_req, res, next) => {
   try {
     const payload = await buildDashboardAnalyticsPayload();
     return res.json(payload.transactionSummary);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getDashboardData = async (_req, res, next) => {
+  try {
+    const payload = await buildDashboardAnalyticsPayload();
+    return res.json(payload);
   } catch (error) {
     return next(error);
   }
