@@ -1,19 +1,19 @@
 import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import IISMonitoringSummary from '../models/IISMonitoringSummary.js';
-import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
+import { loadDataVizMonitoringRows } from '../utils/excelHistoryUtils.js';
 import {
   buildIisTransactionAnalytics,
   buildPersonnelIndex,
   findPersonnelMatch,
-  mergeMonitoringRowsWithUploadBatch,
   normalizePersonKey,
   parseIisDateTime,
   selectLatestUploadBatch,
-  shouldUseLatestUploadBatch,
 } from '../utils/iisTransactionAnalytics.js';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const EMPLOYEE_PROFILE_LIMIT = 1500;
+const MAX_EMPLOYEE_PROFILE_CACHE_ENTRIES = 75;
 
 const TRANSACTION_CACHE_FIELDS = [
   'transactionKey', 'transactionNo', 'companyEmbId', 'companyName', 'subject',
@@ -26,18 +26,59 @@ const TRANSACTION_CACHE_FIELDS = [
 let baseCache = null;
 let baseRequest = null;
 let analyticsCache = null;
+let analyticsRequest = null;
 let receiverGroupsCache = null;
+let receiverGroupsRequest = null;
 let personnelRowsCache = null;
 let monitoringSummariesCache = null;
 let monitoringSummariesRequest = null;
 let employeeProfileCache = new Map();
 let transactionMonitoringSummaryCache = null;
 let transactionMonitoringSummaryRequest = null;
+let dataCacheVersion = 0;
+let dataSetupStatus = {
+  running: false,
+  process: 'Ready',
+  step: 'idle',
+  startedAt: null,
+  endedAt: null,
+  expectedTransactions: 0,
+  expectedPersonnel: 0,
+  loadedTransactions: 0,
+  loadedPersonnel: 0,
+};
 
 const isFresh = (entry) => entry && Date.now() - entry.createdAt < CACHE_TTL_MS;
+const updateDataSetupStatus = (patch = {}) => {
+  dataSetupStatus = { ...dataSetupStatus, ...patch, updatedAt: Date.now() };
+  return dataSetupStatus;
+};
+export const getIisDataCacheStatus = () => ({
+  ...dataSetupStatus,
+  dataCacheVersion,
+  cacheReady: Boolean(isFresh(baseCache) && isFresh(analyticsCache)),
+  baseCacheReady: Boolean(isFresh(baseCache)),
+  analyticsCacheReady: Boolean(isFresh(analyticsCache)),
+});
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
 const normalizeLooseText = (value = '') => cleanText(value).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 const looseTokens = (value = '') => normalizeLooseText(value).split(' ').filter((token) => token.length >= 2);
+const escapeRegex = (value = '') => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const looseTokenRegex = (token) => new RegExp(escapeRegex(token), 'i');
+
+const pruneEmployeeProfileCache = () => {
+  const now = Date.now();
+  for (const [key, entry] of employeeProfileCache.entries()) {
+    if (!entry || now - entry.createdAt >= CACHE_TTL_MS) {
+      employeeProfileCache.delete(key);
+    }
+  }
+  while (employeeProfileCache.size > MAX_EMPLOYEE_PROFILE_CACHE_ENTRIES) {
+    const oldestKey = employeeProfileCache.keys().next().value;
+    if (!oldestKey) break;
+    employeeProfileCache.delete(oldestKey);
+  }
+};
 
 const compactEmployee = (employee) => employee ? {
   _id: String(employee._id),
@@ -50,10 +91,13 @@ const compactEmployee = (employee) => employee ? {
 } : null;
 
 export const invalidateIisDataCache = () => {
+  dataCacheVersion += 1;
   baseCache = null;
   baseRequest = null;
   analyticsCache = null;
+  analyticsRequest = null;
   receiverGroupsCache = null;
+  receiverGroupsRequest = null;
   personnelRowsCache = null;
   monitoringSummariesCache = null;
   monitoringSummariesRequest = null;
@@ -62,9 +106,42 @@ export const invalidateIisDataCache = () => {
   transactionMonitoringSummaryRequest = null;
 };
 
-const getBaseData = async () => {
-  if (isFresh(baseCache)) return baseCache.value;
+export const getIisDataCacheVersion = () => dataCacheVersion;
+
+const getBaseData = async ({ allowStale = true } = {}) => {
+  if (isFresh(baseCache)) {
+    updateDataSetupStatus({
+      running: false,
+      process: 'Data cache is ready',
+      step: 'ready',
+      endedAt: dataSetupStatus.endedAt || Date.now(),
+      loadedTransactions: baseCache.value.transactions?.length || dataSetupStatus.loadedTransactions || 0,
+      loadedPersonnel: baseCache.value.personnel?.length || dataSetupStatus.loadedPersonnel || 0,
+    });
+    return baseCache.value;
+  }
   if (!baseRequest) {
+    const startedAt = Date.now();
+    updateDataSetupStatus({
+      running: true,
+      process: 'Counting IIS records before loading',
+      step: 'counting',
+      startedAt,
+      endedAt: null,
+      loadedTransactions: 0,
+      loadedPersonnel: 0,
+    });
+    IISTransaction.countDocuments({}).maxTimeMS(10000)
+      .then((count) => updateDataSetupStatus({ expectedTransactions: count }))
+      .catch(() => {});
+    IISPersonnel.countDocuments({}).maxTimeMS(10000)
+      .then((count) => updateDataSetupStatus({ expectedPersonnel: count }))
+      .catch(() => {});
+
+    updateDataSetupStatus({
+      process: 'Loading IIS transactions and personnel records',
+      step: 'loading-records',
+    });
     baseRequest = Promise.all([
       IISTransaction.find({}).select(TRANSACTION_CACHE_FIELDS).lean().maxTimeMS(20000),
       IISPersonnel.find({}).lean().maxTimeMS(10000),
@@ -72,11 +149,34 @@ const getBaseData = async () => {
       .then(([transactions, personnel]) => {
         const value = { transactions, personnel };
         baseCache = { value, createdAt: Date.now() };
+        updateDataSetupStatus({
+          running: true,
+          process: 'Calculating IIS dashboard analytics',
+          step: 'calculating-analytics',
+          expectedTransactions: dataSetupStatus.expectedTransactions || transactions.length,
+          expectedPersonnel: dataSetupStatus.expectedPersonnel || personnel.length,
+          loadedTransactions: transactions.length,
+          loadedPersonnel: personnel.length,
+        });
         return value;
+      })
+      .catch((error) => {
+        updateDataSetupStatus({
+          running: false,
+          process: 'Data setup failed',
+          step: 'error',
+          endedAt: Date.now(),
+          error: error?.message || 'Unable to load IIS data cache.',
+        });
+        throw error;
       })
       .finally(() => {
         baseRequest = null;
       });
+  }
+  if (allowStale && baseCache) {
+    baseRequest.catch(() => {});
+    return baseCache.value;
   }
   return baseRequest;
 };
@@ -163,27 +263,65 @@ const buildReceiverGroups = (transactions, personnel) => {
 
 export const getCachedIisAnalytics = async () => {
   if (isFresh(analyticsCache)) return analyticsCache.value;
-  const { transactions, personnel } = await getBaseData();
-  const value = buildIisTransactionAnalytics(transactions, personnel);
-  analyticsCache = { value, createdAt: Date.now() };
-  return value;
+  const refresh = () => getBaseData({ allowStale: false }).then(({ transactions, personnel }) => {
+    updateDataSetupStatus({
+      running: true,
+      process: 'Grouping transactions, sections, trends, and pending totals',
+      step: 'building-analytics',
+      loadedTransactions: transactions.length,
+      loadedPersonnel: personnel.length,
+    });
+    const value = buildIisTransactionAnalytics(transactions, personnel);
+    analyticsCache = { value, createdAt: Date.now() };
+    updateDataSetupStatus({
+      running: false,
+      process: 'IIS dashboard data is ready',
+      step: 'ready',
+      endedAt: Date.now(),
+      loadedTransactions: transactions.length,
+      loadedPersonnel: personnel.length,
+    });
+    return value;
+  }).finally(() => {
+    analyticsRequest = null;
+  });
+  if (!analyticsRequest) analyticsRequest = refresh();
+  if (analyticsCache) {
+    analyticsRequest.catch(() => {});
+    return analyticsCache.value;
+  }
+  return analyticsRequest;
 };
 
 export const getCachedReceiverGroups = async () => {
   if (isFresh(receiverGroupsCache)) return receiverGroupsCache.value;
-  const { transactions, personnel } = await getBaseData();
-  const latestBatch = selectLatestUploadBatch(transactions);
-  const value = buildReceiverGroups(latestBatch.rows.length ? latestBatch.rows : transactions, personnel);
-  receiverGroupsCache = { value, createdAt: Date.now() };
-  return value;
+  const refresh = () => getBaseData({ allowStale: false }).then(({ transactions, personnel }) => {
+    const latestBatch = selectLatestUploadBatch(transactions);
+    const value = buildReceiverGroups(latestBatch.rows.length ? latestBatch.rows : transactions, personnel);
+    receiverGroupsCache = { value, createdAt: Date.now() };
+    return value;
+  }).finally(() => {
+    receiverGroupsRequest = null;
+  });
+  if (!receiverGroupsRequest) receiverGroupsRequest = refresh();
+  if (receiverGroupsCache) {
+    receiverGroupsRequest.catch(() => {});
+    return receiverGroupsCache.value;
+  }
+  return receiverGroupsRequest;
 };
 
 export const getCachedEmployeeTransactionProfile = async ({ employeeId = '', employeeName = '' } = {}) => {
   const cacheKey = `${employeeId || ''}:${normalizeLooseText(employeeName)}`;
   const cached = employeeProfileCache.get(cacheKey);
-  if (isFresh(cached)) return cached.value;
+  if (isFresh(cached)) {
+    employeeProfileCache.delete(cacheKey);
+    employeeProfileCache.set(cacheKey, cached);
+    return cached.value;
+  }
+  if (cached) employeeProfileCache.delete(cacheKey);
 
-  const { transactions, personnel } = await getBaseData();
+  const personnel = await getCachedPersonnelRows();
   const personnelIndex = buildPersonnelIndex(personnel);
   const employee = employeeId
     ? personnel.find((row) => String(row._id) === String(employeeId))
@@ -192,11 +330,43 @@ export const getCachedEmployeeTransactionProfile = async ({ employeeId = '', emp
   const targetTokens = looseTokens(targetName);
   const targetKey = employee?._id ? String(employee._id) : normalizePersonKey(targetName);
 
-  const matchedRows = transactions.filter((row) => {
+  const targetIdentityKeys = [
+    employee?._id,
+    employee?.embId,
+    employee?.hrpmsId,
+  ].map((value) => cleanText(value)).filter(Boolean);
+  const exactNameRegex = targetName ? new RegExp(`^${escapeRegex(targetName)}$`, 'i') : null;
+  const candidateFilter = {
+    $or: [
+      ...targetIdentityKeys.flatMap((value) => ([
+        { 'receiverEmployee._id': value },
+        { 'receiverEmployee.embId': value },
+      ])),
+      ...(exactNameRegex ? [
+        { 'receiverEmployee.name': exactNameRegex },
+        { receiverName: exactNameRegex },
+      ] : []),
+      ...(!employee?._id && targetTokens.length >= 2
+        ? [{ $and: targetTokens.slice(0, 4).map((token) => ({ receiverName: looseTokenRegex(token) })) }]
+        : []),
+    ],
+  };
+  const hasCandidateFilter = candidateFilter.$or.length > 0;
+  const candidateRows = hasCandidateFilter
+    ? await IISTransaction.find(candidateFilter)
+      .select(TRANSACTION_CACHE_FIELDS)
+      .sort({ uploadedAt: -1, updatedAt: -1 })
+      .limit(EMPLOYEE_PROFILE_LIMIT)
+      .lean()
+      .maxTimeMS(8000)
+    : [];
+
+  const matchedRows = candidateRows.filter((row) => {
     const receiverEmployeeId = row.receiverEmployee?._id ? String(row.receiverEmployee._id) : '';
     if (employee?._id && receiverEmployeeId === String(employee._id)) return true;
-    const matchedEmployee = findPersonnelMatch(row.receiverName, row.receiverEmployee, personnelIndex);
-    if (employee?._id && matchedEmployee?._id && String(matchedEmployee._id) === String(employee._id)) return true;
+    if (employee?.embId && row.receiverEmployee?.embId === employee.embId) return true;
+    if (targetName && normalizeLooseText(row.receiverEmployee?.name) === normalizeLooseText(targetName)) return true;
+    if (targetName && normalizeLooseText(row.receiverName) === normalizeLooseText(targetName)) return true;
     if (!targetTokens.length) return false;
     const receiver = normalizeLooseText(row.receiverName || row.receiverEmployee?.name);
     return targetTokens.every((token) => receiver.includes(token));
@@ -250,29 +420,16 @@ export const getCachedEmployeeTransactionProfile = async ({ employeeId = '', emp
   };
 
   employeeProfileCache.set(cacheKey, { value, createdAt: Date.now() });
+  pruneEmployeeProfileCache();
   return value;
 };
 
-const latestUploadWins = async (analytics, dataViz = null) => {
-  const weeklyHistory = await loadWeeklyHistory();
-  const workbookLatestTime = new Date(dataViz?.latestDate || weeklyHistory.snapshots.at(-1)?.date || 0).getTime();
-  return shouldUseLatestUploadBatch(analytics, weeklyHistory.latestTotal, workbookLatestTime);
-};
-
 const buildTransactionMonitoringSummary = async () => {
-  const [dataViz, analytics] = await Promise.all([
-    loadDataVizMonitoringRows(),
-    getCachedIisAnalytics(),
-  ]);
-  if (await latestUploadWins(analytics, dataViz)) {
-    return {
-      data: mergeMonitoringRowsWithUploadBatch(dataViz.rows || [], analytics.monitoringRows || [], analytics.latestUploadBatch),
-      source: 'latest-upload',
-      latestUploadBatch: analytics.latestUploadBatch,
-    };
-  }
+  const storedRows = await getCachedMonitoringSummaries();
+  if (storedRows.length) return { data: storedRows, source: 'monitoring-summary' };
+  const dataViz = await loadDataVizMonitoringRows();
   if (dataViz.rows?.length) return { data: dataViz.rows, source: 'summary.xlsx' };
-  return { data: analytics.monitoringRows, source: 'transactions' };
+  return { data: [], source: 'empty' };
 };
 
 export const getCachedTransactionMonitoringSummary = async () => {

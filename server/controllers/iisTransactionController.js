@@ -4,7 +4,7 @@ import { logActivity } from '../models/Log.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
 import { getCachedEmployeeTransactionProfile, getCachedIisAnalytics, getCachedReceiverGroups, getCachedTransactionMonitoringSummary, invalidateIisDataCache } from '../services/iisDataCacheService.js';
 import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
-import { buildPersonnelIndex, findPersonnelMatch, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
+import { buildPersonnelIndex, findPersonnelMatch, formatUtcDateLabel, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
 
 const MAX_IMPORT_ROWS = 15000;
 const TRANSACTION_LIST_FIELDS = [
@@ -149,13 +149,11 @@ const getLatestUploadFilter = async () => {
   if (latestUploadFilterCache && Date.now() - latestUploadFilterCache.createdAt < LATEST_UPLOAD_FILTER_TTL_MS) {
     return latestUploadFilterCache.value;
   }
-  const uploadRows = await IISTransaction.aggregate([
-    { $match: { uploadedAt: { $exists: true, $ne: null } } },
-    { $group: { _id: '$uploadedAt' } },
-    { $sort: { _id: -1 } },
-    { $limit: 500 },
-    { $project: { _id: 0, uploadedAt: '$_id' } },
-  ]).option({ maxTimeMS: 10000 });
+  const uploadRows = await IISTransaction.find({ uploadedAt: { $exists: true, $ne: null } })
+    .select('uploadedAt')
+    .sort({ uploadedAt: -1 })
+    .lean()
+    .maxTimeMS(10000);
   const batch = selectLatestUploadBatch(uploadRows);
   const value = batch?.endTime
     ? { uploadedAt: { $gte: new Date(batch.startTime), $lte: new Date(batch.endTime) } }
@@ -529,9 +527,80 @@ export const clearTransactions = async (req, res, next) => {
   }
 };
 
-export const getTransactionMonitoringSummary = async (_req, res, next) => {
+const uniqueSorted = (rows, field) =>
+  [...new Set(rows.map((row) => cleanText(row[field])).filter(Boolean))].sort((left, right) => left.localeCompare(right));
+
+const latestMonitoringDateColumns = (rows = []) => {
+  const dates = new Map();
+  rows.forEach((row) => {
+    (row.pendingHistory || []).forEach((entry) => {
+      if (!entry?.date) return;
+      const iso = new Date(entry.date).toISOString();
+      dates.set(iso, entry.label || formatUtcDateLabel(entry.date));
+    });
+  });
+  return [...dates.entries()]
+    .map(([date, label]) => ({ date, label }))
+    .sort((left, right) => new Date(left.date) - new Date(right.date));
+};
+
+const monitoringStats = (rows = []) => {
+  const totalPending = rows.reduce((sum, row) => sum + Number(row.latestPendingCount || 0), 0);
+  const avgRows = rows.filter((row) => Number(row.averageDaysFromLastActed || 0) > 0);
+  const avgDays = avgRows.length
+    ? avgRows.reduce((sum, row) => sum + Number(row.averageDaysFromLastActed || 0), 0) / avgRows.length
+    : 0;
+  return {
+    personnel: rows.length,
+    totalPending,
+    withPending: rows.filter((row) => Number(row.latestPendingCount || 0) > 0).length,
+    avgDays: Number(avgDays.toFixed(1)),
+  };
+};
+
+export const getTransactionMonitoringSummary = async (req, res, next) => {
   try {
-    return res.json(await getCachedTransactionMonitoringSummary());
+    const summary = await getCachedTransactionMonitoringSummary();
+    const allRows = Array.isArray(summary.data) ? summary.data : [];
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(200, Math.max(1, parseInt(req.query.pageSize, 10) || allRows.length || 20));
+    const search = normalizePersonKey(req.query.search || '');
+    const employeeTypes = new Set(String(req.query.employeeType || '').split(',').map(cleanText).filter(Boolean));
+    const divisions = new Set(String(req.query.division || '').split(',').map(cleanText).filter(Boolean));
+    const sections = new Set(String(req.query.section || '').split(',').map(cleanText).filter(Boolean));
+
+    const filtered = allRows.filter((row) => {
+      if (search) {
+        const haystack = normalizePersonKey([
+          row.embId,
+          row.employeeName,
+          row.employeeType,
+          row.division,
+          row.section,
+        ].filter(Boolean).join(' '));
+        if (!haystack.includes(search)) return false;
+      }
+      if (employeeTypes.size && !employeeTypes.has(cleanText(row.employeeType))) return false;
+      if (divisions.size && !divisions.has(cleanText(row.division))) return false;
+      if (sections.size && !sections.has(cleanText(row.section))) return false;
+      return true;
+    });
+
+    const start = (page - 1) * pageSize;
+    return res.json({
+      ...summary,
+      data: filtered.slice(start, start + pageSize),
+      total: filtered.length,
+      page,
+      pageSize,
+      stats: monitoringStats(filtered),
+      filterOptions: {
+        types: uniqueSorted(allRows, 'employeeType'),
+        divisions: uniqueSorted(allRows, 'division'),
+        sections: uniqueSorted(allRows, 'section'),
+      },
+      dateColumns: latestMonitoringDateColumns(filtered),
+    });
   } catch (error) {
     return next(error);
   }

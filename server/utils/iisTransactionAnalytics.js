@@ -216,33 +216,38 @@ export const selectLatestUploadBatch = (transactions = [], maxGapMs = UPLOAD_WAV
 };
 
 export const selectUploadBatches = (transactions = [], maxGapMs = UPLOAD_WAVE_MAX_GAP_MS) => {
-  const uploadTimes = [...new Set(transactions
-    .map((transaction) => transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0)
-    .filter(Boolean))]
-    .sort((left, right) => left - right);
+  const rowsByUploadTime = transactions
+    .map((transaction) => ({
+      transaction,
+      uploadTime: transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0,
+    }))
+    .filter((row) => row.uploadTime)
+    .sort((left, right) => left.uploadTime - right.uploadTime);
 
-  if (uploadTimes.length === 0) return [];
+  if (rowsByUploadTime.length === 0) return [];
 
-  const ranges = [];
-  let startTime = uploadTimes[0];
-  let endTime = uploadTimes[0];
-  for (let index = 1; index < uploadTimes.length; index += 1) {
-    const currentTime = uploadTimes[index];
-    if (currentTime - endTime > maxGapMs) {
-      ranges.push({ startTime, endTime });
-      startTime = currentTime;
+  const batches = [];
+  let current = {
+    startTime: rowsByUploadTime[0].uploadTime,
+    endTime: rowsByUploadTime[0].uploadTime,
+    rows: [],
+  };
+
+  rowsByUploadTime.forEach(({ transaction, uploadTime }) => {
+    if (uploadTime - current.endTime > maxGapMs) {
+      batches.push(current);
+      current = { startTime: uploadTime, endTime: uploadTime, rows: [] };
     }
-    endTime = currentTime;
-  }
-  ranges.push({ startTime, endTime });
-
-  return ranges.map((range) => {
-    const rows = transactions.filter((transaction) => {
-      const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
-      return uploadTime >= range.startTime && uploadTime <= range.endTime;
-    });
-    return { ...range, rows, count: rows.length, maxGapMs };
+    current.endTime = uploadTime;
+    current.rows.push(transaction);
   });
+  batches.push(current);
+
+  return batches.map((batch) => ({
+    ...batch,
+    count: batch.rows.length,
+    maxGapMs,
+  }));
 };
 
 export const shouldUseLatestUploadBatch = (analytics = {}, baselineTotal = 0, baselineTime = 0) => {
@@ -388,6 +393,21 @@ const setBetterProfile = (target, profile) => {
 
 export const buildIisTransactionAnalytics = (transactions = [], personnel = []) => {
   const personnelIndex = buildPersonnelIndex(personnel);
+  const profileCache = new Map();
+  const getReceiverProfile = (transaction) => {
+    if (!transaction || typeof transaction !== 'object') return receiverProfile(transaction, personnelIndex);
+    const cacheKey = [
+      normalizePersonKey(transaction.receiverName),
+      normalizeIdentity(transaction.receiverEmployee?._id),
+      normalizeIdentity(transaction.receiverEmployee?.embId),
+      normalizePersonKey(transaction.receiverEmployee?.name),
+    ].join('|');
+    const cached = profileCache.get(cacheKey);
+    if (cached) return cached;
+    const profile = receiverProfile(transaction, personnelIndex);
+    profileCache.set(cacheKey, profile);
+    return profile;
+  };
   const receiverMap = new Map();
   const sectionMap = new Map();
   const typeMap = new Map();
@@ -410,7 +430,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
 
     if (!dataTime) return;
 
-    const profile = receiverProfile(transaction, personnelIndex);
+    const profile = getReceiverProfile(transaction);
     allPreparedRows.push({ transaction, profile, dataTime, uploadTime });
   });
 
@@ -455,9 +475,18 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     }
   });
 
-  weeklyWindows.forEach((window) => {
-    window.total = preparedRows.filter(({ dataTime }) => dataTime <= window.end).length;
-  });
+  if (!uploadWindows.length) {
+    const sortedDataTimes = preparedRows
+      .map(({ dataTime }) => dataTime)
+      .sort((left, right) => left - right);
+    let dataIndex = 0;
+    weeklyWindows.forEach((window) => {
+      while (dataIndex < sortedDataTimes.length && sortedDataTimes[dataIndex] <= window.end) {
+        dataIndex += 1;
+      }
+      window.total = dataIndex;
+    });
+  }
 
   const includedWeeklyWindows = uploadWindows.length
     ? uploadWindows
@@ -491,7 +520,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     uploadWindows.forEach((window) => {
       const batchReceiverStats = new Map();
       window.rows.forEach((transaction) => {
-        const profile = receiverProfile(transaction, personnelIndex);
+        const profile = getReceiverProfile(transaction);
         const dataTime = parseIisDateTime(transaction.dateLastActed || transaction.dateStarted) || window.end;
         const receiver = ensureReceiver(profile);
         if (!batchReceiverStats.has(profile.summaryKey)) {
@@ -517,7 +546,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
         monthlyMap.set(monthKey, (monthlyMap.get(monthKey) || 0) + window.total);
         const sections = unitTrendMap.get(monthKey) || {};
         window.rows.forEach((transaction) => {
-          const profile = receiverProfile(transaction, personnelIndex);
+          const profile = getReceiverProfile(transaction);
           const sectionKey = profile.section || 'Unassigned';
           sections[sectionKey] = (sections[sectionKey] || 0) + 1;
         });
@@ -526,7 +555,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     });
 
     (currentWindow?.rows || []).forEach((transaction) => {
-      const profile = receiverProfile(transaction, personnelIndex);
+      const profile = getReceiverProfile(transaction);
       const dataTime = parseIisDateTime(transaction.dateLastActed || transaction.dateStarted) || currentWindow.end;
       const sectionKey = profile.section || 'Unassigned';
       if (!sectionMap.has(sectionKey)) sectionMap.set(sectionKey, { section: sectionKey, count: 0, latest: 0 });

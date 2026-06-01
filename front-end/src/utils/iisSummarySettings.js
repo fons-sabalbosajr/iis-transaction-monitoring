@@ -1,4 +1,5 @@
 import { parseDateTime } from './iisTransactions.js';
+import { secureStorage } from './secureStorage.js';
 
 export const AVG_DAYS_FORMULA_STORAGE_KEY = 'iis.summary.avgDaysFormula';
 export const AVG_DAYS_FORMULA_CHANGED_EVENT = 'embr3:iis-summary-formula-changed';
@@ -33,8 +34,7 @@ const normalizeFormula = (formula = {}) => ({
 
 export const loadAvgDaysFormulaSettings = () => {
   try {
-    const stored = localStorage.getItem(AVG_DAYS_FORMULA_STORAGE_KEY);
-    return normalizeFormula(stored ? JSON.parse(stored) : null);
+    return normalizeFormula(secureStorage.getItemSync(AVG_DAYS_FORMULA_STORAGE_KEY));
   } catch {
     return DEFAULT_AVG_DAYS_FORMULA;
   }
@@ -42,7 +42,7 @@ export const loadAvgDaysFormulaSettings = () => {
 
 export const saveAvgDaysFormulaSettings = (formula) => {
   const next = normalizeFormula(formula);
-  localStorage.setItem(AVG_DAYS_FORMULA_STORAGE_KEY, JSON.stringify(next));
+  secureStorage.setItemSync(AVG_DAYS_FORMULA_STORAGE_KEY, next);
   window.dispatchEvent(new CustomEvent(AVG_DAYS_FORMULA_CHANGED_EVENT, { detail: next }));
   return next;
 };

@@ -1,6 +1,5 @@
 import {
   CheckCircleOutlined,
-  CloudServerOutlined,
   CloseCircleOutlined,
   DatabaseOutlined,
   DeleteOutlined,
@@ -3517,12 +3516,6 @@ const TAB_DEFS = [
     children: <HrpmsConfigTab />,
   },
   {
-    key: "iis-link",
-    icon: <CloudServerOutlined />,
-    text: "IIS Link Loader",
-    children: <IisLinkLoaderTab />,
-  },
-  {
     key: "raw-data",
     icon: <DatabaseOutlined />,
     text: "RAW Data",
@@ -3563,11 +3556,15 @@ const TAB_DEFS = [
 export default function DeveloperManagerPage() {
   const location = useLocation();
   const [tabsCollapsed, setTabsCollapsed] = useState(false);
-  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(location.search).get("tab") || "system");
+  const [activeTab, setActiveTab] = useState(() => {
+    const tab = new URLSearchParams(location.search).get("tab");
+    return TAB_DEFS.some((def) => def.key === tab) ? tab : "system";
+  });
 
   useEffect(() => {
     const tab = new URLSearchParams(location.search).get("tab");
     if (tab && TAB_DEFS.some((def) => def.key === tab)) setActiveTab(tab);
+    else if (tab) setActiveTab("system");
   }, [location.search]);
 
   const tabs = useMemo(

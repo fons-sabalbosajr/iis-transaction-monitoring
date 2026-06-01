@@ -314,7 +314,7 @@ export const loadDataVizMonitoringRows = async () => {
     const previous = activeDateColumns.length > 1 ? activeDateColumns[activeDateColumns.length - 2] : null;
 
     const monitoringRows = rawEmployeeRows.map((row) => {
-      const pendingHistory = activeDateColumns.map((column) => {
+      const pendingHistory = dateColumns.map((column) => {
         const entry = row.history.find((item) => item.key === column.key);
         return {
           date: column.date.toISOString(),

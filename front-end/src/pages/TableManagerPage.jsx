@@ -88,6 +88,7 @@ const AVATAR_COLORS = [
   "#0f766e",
   "#db2777",
 ];
+
 const colorFromName = (name = "") => {
   const score = [...name].reduce(
     (total, char) => total + char.charCodeAt(0),
@@ -353,6 +354,7 @@ const enrichRows = (rows, personnel) => {
     return {
       ...row,
       key: row.summaryKey || normalizeName(row.employeeName),
+      employeeId: employee?._id || row.employeeId || "",
       embId: employee?.embId || row.embId || "",
       employeeType: employee?.employeeType || row.employeeType || "",
       division: normalizeDiv(employee?.division || row.division || "", section),
@@ -500,16 +502,24 @@ export default function TableManagerPage() {
   const [personnelRows, setPersonnelRows] = useState(() => _monitoringPersonnelCache || []);
   const [loading, setLoading] = useState(!_monitoringCache);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [employeeTypeFilter, setEmployeeTypeFilter] = useState([]);
   const [divisionFilter, setDivisionFilter] = useState([]);
   const [sectionFilter, setSectionFilter] = useState([]);
+  const [activeTab, setActiveTab] = useState("monitoring-table");
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20 });
+  const [serverTotal, setServerTotal] = useState(0);
+  const [serverStats, setServerStats] = useState(null);
+  const [serverFilterOptions, setServerFilterOptions] = useState(null);
+  const [serverDateColumns, setServerDateColumns] = useState([]);
   const [detailRow, setDetailRow] = useState(null);
   const [detailTxns, setDetailTxns] = useState([]);
   const [detailTxnLoading, setDetailTxnLoading] = useState(false);
   const [detailActiveTab, setDetailActiveTab] = useState('profile');
   const canViewTransactionDetails = hasAccess(user, 'iis_transactions_details');
   const [currentTime] = useState(() => Date.now());
+  const currentPage = pagination.current;
+  const currentPageSize = pagination.pageSize;
 
   const loadData = useCallback(
     async (event) => {
@@ -518,50 +528,39 @@ export default function TableManagerPage() {
         "embr3:iis-monitoring-summary-changed",
         "embr3:iis-personnel-changed",
       ].includes(event?.type);
-      const eventRows = Array.isArray(event?.detail?.rows)
-        ? event.detail.rows
-        : null;
       if (isDataChangeEvent) clearSessionMonitoringCache();
-      if (!event && _monitoringCache) {
-        setRows(_monitoringCache);
-        setPersonnelRows(_monitoringPersonnelCache || []);
-        setLoading(false);
-        return;
-      }
-
-      const cachedRows = !event ? await loadSessionMonitoringCache() : null;
-      if (cachedRows) {
-        setRows(cachedRows);
-        setPersonnelRows(_monitoringPersonnelCache || []);
-        setLoading(false);
-        return;
-      }
-
-      if (eventRows) {
-        _monitoringRequest = null;
+      const nextPage = isDataChangeEvent ? 1 : currentPage;
+      if (isDataChangeEvent && currentPage !== 1) {
+        setPagination((prev) => ({ ...prev, current: 1 }));
       }
 
       setLoading(true);
       try {
-        if (!_monitoringRequest) {
-          _monitoringRequest = Promise.all([
-            eventRows
-              ? Promise.resolve({ data: { data: eventRows } })
-              : transactionApi.getMonitoringSummary(),
-            personnelApi.getAll(),
-          ]).finally(() => {
-            _monitoringRequest = null;
-          });
-        }
-        const [summaryRes, personnelRes] = await _monitoringRequest;
+        const summaryParams = {
+          page: nextPage,
+          pageSize: currentPageSize,
+          search: debouncedSearch || undefined,
+          employeeType: employeeTypeFilter.length ? employeeTypeFilter.join(",") : undefined,
+          division: divisionFilter.length ? divisionFilter.join(",") : undefined,
+          section: sectionFilter.length ? sectionFilter.join(",") : undefined,
+        };
+        const summaryRes = await transactionApi.getMonitoringSummary(summaryParams);
+        const personnel = _monitoringPersonnelCache || [];
         const enriched = enrichRows(
           summaryRes.data.data || [],
-          personnelRes.data.data || [],
+          personnel,
         );
-        const personnel = personnelRes.data.data || [];
         saveSessionMonitoringCache(enriched, personnel);
         setRows(enriched);
         setPersonnelRows(personnel);
+        setServerTotal(summaryRes.data.total ?? enriched.length);
+        setServerStats(summaryRes.data.stats || null);
+        setServerFilterOptions(summaryRes.data.filterOptions || null);
+        setServerDateColumns(summaryRes.data.dateColumns || []);
+        setPagination((prev) => ({
+          current: summaryRes.data.page || nextPage,
+          pageSize: summaryRes.data.pageSize || prev.pageSize,
+        }));
       } catch (error) {
         const cachedFallback = _monitoringCache || await loadSessionMonitoringCache();
         if (cachedFallback) {
@@ -577,8 +576,30 @@ export default function TableManagerPage() {
         setLoading(false);
       }
     },
-    [messageApi],
+    [currentPage, currentPageSize, debouncedSearch, divisionFilter, employeeTypeFilter, messageApi, sectionFilter],
   );
+
+  const loadPersonnelRows = useCallback(async () => {
+    if (_monitoringPersonnelCache?.length) {
+      setPersonnelRows(_monitoringPersonnelCache);
+      return _monitoringPersonnelCache;
+    }
+    try {
+      const res = await personnelApi.getAll();
+      const personnel = res.data.data || [];
+      _monitoringPersonnelCache = personnel;
+      setPersonnelRows(personnel);
+      setRows((currentRows) => {
+        const enriched = enrichRows(currentRows, personnel);
+        saveSessionMonitoringCache(enriched, personnel);
+        return enriched;
+      });
+      return personnel;
+    } catch (error) {
+      messageApi.warning(getApiMessage(error, "Unable to load personnel records for resigned employees."));
+      return [];
+    }
+  }, [messageApi]);
 
   const openDetail = useCallback(async (row) => {
     setDetailRow(row);
@@ -591,8 +612,11 @@ export default function TableManagerPage() {
     setDetailTxnLoading(true);
     setDetailTxns([]);
     try {
-      const res = await transactionApi.getAll({ search: row.employeeName, limit: 500 });
-      setDetailTxns(res.data.data || []);
+      const res = await transactionApi.getEmployeeProfile({
+        employeeId: row.employeeId,
+        employeeName: row.employeeName,
+      });
+      setDetailTxns(res.data.data?.transactions || []);
     } catch {
       setDetailTxns([]);
     } finally {
@@ -610,6 +634,15 @@ export default function TableManagerPage() {
   }, [loadData]);
 
   useEffect(() => {
+    const timeoutId = window.setTimeout(() => setDebouncedSearch(search), 250);
+    return () => window.clearTimeout(timeoutId);
+  }, [search]);
+
+  useEffect(() => {
+    if (activeTab === "resigned-employees") loadPersonnelRows();
+  }, [activeTab, loadPersonnelRows]);
+
+  useEffect(() => {
     window.addEventListener("embr3:iis-transactions-changed", loadData);
     window.addEventListener("embr3:iis-monitoring-summary-changed", loadData);
     window.addEventListener("embr3:iis-personnel-changed", loadData);
@@ -623,7 +656,7 @@ export default function TableManagerPage() {
     };
   }, [loadData]);
 
-  const dateColumns = useMemo(() => {
+  const derivedDateColumns = useMemo(() => {
     const dates = new Map();
     rows.forEach((row) => {
       (row.pendingHistory || []).forEach((entry) => {
@@ -640,20 +673,19 @@ export default function TableManagerPage() {
           (row.pendingHistory || []).some(
             (entry) =>
               entry.date &&
-              new Date(entry.date).toISOString() === date &&
-              entry.count !== null &&
-              entry.count !== undefined,
+              new Date(entry.date).toISOString() === date,
           ),
         ),
       );
   }, [rows]);
+  const dateColumns = serverDateColumns.length ? serverDateColumns : derivedDateColumns;
 
   useEffect(() => {
     setPagination((prev) => ({ ...prev, current: 1 }));
-  }, [divisionFilter, employeeTypeFilter, search, sectionFilter]);
+  }, [debouncedSearch, divisionFilter, employeeTypeFilter, sectionFilter]);
 
   const filterOptions = useMemo(
-    () => ({
+    () => serverFilterOptions || ({
       types: [
         ...new Set(rows.map((row) => row.employeeType).filter(Boolean)),
       ].sort(),
@@ -664,42 +696,16 @@ export default function TableManagerPage() {
         ...new Set(rows.map((row) => row.section).filter(Boolean)),
       ].sort(),
     }),
-    [rows],
+    [rows, serverFilterOptions],
   );
 
   const filteredRows = useMemo(
-    () =>
-      rows.filter((row) => {
-        const query = normalizeName(search);
-        if (query) {
-          const haystack = normalizeName(
-            [
-              row.embId,
-              row.employeeName,
-              row.employeeType,
-              row.division,
-              row.section,
-            ]
-              .filter(Boolean)
-              .join(" "),
-          );
-          if (!haystack.includes(query)) return false;
-        }
-        if (
-          employeeTypeFilter.length &&
-          !employeeTypeFilter.includes(row.employeeType)
-        )
-          return false;
-        if (divisionFilter.length && !divisionFilter.includes(row.division))
-          return false;
-        if (sectionFilter.length && !sectionFilter.includes(row.section))
-          return false;
-        return true;
-      }),
-    [divisionFilter, employeeTypeFilter, rows, search, sectionFilter],
+    () => rows,
+    [rows],
   );
 
   const stats = useMemo(() => {
+    if (serverStats) return serverStats;
     const totalPending = rows.reduce(
       (sum, row) => sum + toNumber(row.latestPendingCount),
       0,
@@ -718,7 +724,7 @@ export default function TableManagerPage() {
         .length,
       avgDays: Number(avgDays.toFixed(1)),
     };
-  }, [rows]);
+  }, [rows, serverStats]);
 
   // Resigned employees enriched with their monitoring data
   const resignedEnrichedRows = useMemo(() => {
@@ -1072,6 +1078,8 @@ export default function TableManagerPage() {
 
       <Tabs
         className="monitoring-page-tabs"
+        activeKey={activeTab}
+        onChange={setActiveTab}
         items={[
           {
             key: 'monitoring-table',
@@ -1096,6 +1104,7 @@ export default function TableManagerPage() {
                     scroll={{ x: scrollX, y: "calc(100vh - 430px)" }}
                     pagination={{
                       ...pagination,
+                      total: serverTotal || rows.length,
                       showSizeChanger: true,
                       pageSizeOptions: ["20", "50", "100", "200"],
                       showTotal: (total, range) =>

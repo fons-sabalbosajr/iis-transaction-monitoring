@@ -108,7 +108,36 @@ const deriveXorKey = (rawKey, iv) => {
   return dk;
 };
 
+const encryptSync = (value) => {
+  const rawKey = getOrCreateRawKey();
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const enc = xorBytes(encoder.encode(JSON.stringify(value)), deriveXorKey(rawKey, iv));
+  return packPayload(ALGO_XOR, iv, enc);
+};
+
+const decryptSync = (stored) => {
+  const p = unpackPayload(stored);
+  if (p.version === 0) return p.plain ?? null;
+  if (p.version !== ALGO_XOR) return null;
+  const rawKey = getOrCreateRawKey();
+  const dec = xorBytes(fromBase64(p.value), deriveXorKey(rawKey, fromBase64(p.iv)));
+  return JSON.parse(decoder.decode(dec));
+};
+
+const parseLegacyString = (value) => {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed || !/^[{[]/.test(trimmed)) return value;
+  try { return JSON.parse(trimmed); } catch { return value; }
+};
+
 export const secureStorage = {
+  setItemSync(key, value) {
+    localStorage.setItem(localKey(key), encryptSync(value));
+    localStorage.removeItem(legacyLocalKey(key));
+    localStorage.removeItem(key);
+  },
+
   async setItem(key, value) {
     const json = JSON.stringify(value);
     if (isSubtle) {
@@ -126,6 +155,41 @@ export const secureStorage = {
       localStorage.setItem(localKey(key), packPayload(ALGO_XOR, iv, enc));
       localStorage.removeItem(legacyLocalKey(key));
     }
+  },
+
+  getItemSync(key) {
+    const resolvedKey = localKey(key);
+    const legacyKey = legacyLocalKey(key);
+    const visibleLegacyKey = `legacy.local.${key}`;
+    const stored =
+      localStorage.getItem(resolvedKey)
+      ?? localStorage.getItem(legacyKey)
+      ?? localStorage.getItem(localKey(visibleLegacyKey))
+      ?? localStorage.getItem(legacyLocalKey(visibleLegacyKey));
+    const visibleStored = localStorage.getItem(key);
+    if (!stored && !visibleStored) return null;
+    try {
+      if (stored) {
+        const result = decryptSync(stored);
+        if (result !== null) {
+          if (stored === localStorage.getItem(legacyKey)) {
+            secureStorage.setItemSync(key, result);
+            localStorage.removeItem(legacyKey);
+          }
+          return parseLegacyString(result);
+        }
+      }
+      if (visibleStored !== null) {
+        const result = JSON.parse(visibleStored);
+        secureStorage.setItemSync(key, result);
+        return result;
+      }
+    } catch {
+      localStorage.removeItem(resolvedKey);
+      localStorage.removeItem(legacyKey);
+      localStorage.removeItem(key);
+    }
+    return null;
   },
 
   async getItem(key) {
@@ -179,6 +243,12 @@ export const secureStorage = {
 };
 
 export const secureSessionStorage = {
+  setItemSync(key, value) {
+    sessionStorage.setItem(sessionKey(key), encryptSync(value));
+    sessionStorage.removeItem(legacySessionKey(key));
+    sessionStorage.removeItem(key);
+  },
+
   async setItem(key, value) {
     const json = JSON.stringify(value);
     const rawKey = getOrCreateRawKey();
@@ -186,6 +256,41 @@ export const secureSessionStorage = {
     const enc = xorBytes(encoder.encode(json), deriveXorKey(rawKey, iv));
     sessionStorage.setItem(sessionKey(key), packPayload(ALGO_XOR, iv, enc));
     sessionStorage.removeItem(legacySessionKey(key));
+  },
+
+  getItemSync(key) {
+    const resolvedKey = sessionKey(key);
+    const legacyKey = legacySessionKey(key);
+    const visibleLegacyKey = `legacy.session.${key}`;
+    const stored =
+      sessionStorage.getItem(resolvedKey)
+      ?? sessionStorage.getItem(legacyKey)
+      ?? sessionStorage.getItem(sessionKey(visibleLegacyKey))
+      ?? sessionStorage.getItem(legacySessionKey(visibleLegacyKey));
+    const visibleStored = sessionStorage.getItem(key);
+    if (!stored && !visibleStored) return null;
+    try {
+      if (stored) {
+        const result = decryptSync(stored);
+        if (result !== null) {
+          if (stored === sessionStorage.getItem(legacyKey)) {
+            secureSessionStorage.setItemSync(key, result);
+            sessionStorage.removeItem(legacyKey);
+          }
+          return parseLegacyString(result);
+        }
+      }
+      if (visibleStored !== null) {
+        const result = JSON.parse(visibleStored);
+        secureSessionStorage.setItemSync(key, result);
+        return result;
+      }
+    } catch {
+      sessionStorage.removeItem(resolvedKey);
+      sessionStorage.removeItem(legacyKey);
+      sessionStorage.removeItem(key);
+    }
+    return null;
   },
 
   async getItem(key) {
@@ -213,6 +318,16 @@ export const secureSessionStorage = {
   removeItem(key) {
     sessionStorage.removeItem(sessionKey(key));
     sessionStorage.removeItem(legacySessionKey(key));
+    sessionStorage.removeItem(key);
+  }
+};
+
+export const clearAllBrowserStorage = () => {
+  try { localStorage.clear(); } catch {
+    // Browser storage cleanup is best-effort during logout.
+  }
+  try { sessionStorage.clear(); } catch {
+    // Browser storage cleanup is best-effort during logout.
   }
 };
 
@@ -224,7 +339,7 @@ export const migrateVisibleStorage = async () => {
     if (skipLocal(key)) continue;
     const value = localStorage.getItem(key);
     if (value === null) continue;
-    await secureStorage.setItem(`legacy.local.${key}`, value);
+    secureStorage.setItemSync(`legacy.local.${key}`, value);
     localStorage.removeItem(key);
   }
 
@@ -232,7 +347,7 @@ export const migrateVisibleStorage = async () => {
     if (skipSession(key)) continue;
     const value = sessionStorage.getItem(key);
     if (value === null) continue;
-    await secureSessionStorage.setItem(`legacy.session.${key}`, value);
+    secureSessionStorage.setItemSync(`legacy.session.${key}`, value);
     sessionStorage.removeItem(key);
   }
 };

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Swal from 'sweetalert2';
 import { authApi, getApiMessage } from '../services/api.js';
-import { secureStorage } from '../utils/secureStorage.js';
+import { clearAllBrowserStorage, secureStorage } from '../utils/secureStorage.js';
 import { AuthContext } from './authContextValue.js';
 import { useTheme } from './ThemeContext.jsx';
 
@@ -111,7 +111,7 @@ export const AuthProvider = ({ children }) => {
       Swal.fire('Logout notice', getApiMessage(error, 'The session was cleared locally.'), 'info');
     } finally {
       setUser(null);
-      secureStorage.removeItem('userProfile');
+      clearAllBrowserStorage();
     }
   }, []);
 

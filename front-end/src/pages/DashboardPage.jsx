@@ -13,6 +13,7 @@ import {
   FileTextOutlined,
   FilterOutlined,
   LineChartOutlined,
+  LogoutOutlined,
   MailOutlined,
   PauseOutlined,
   ReloadOutlined,
@@ -31,6 +32,7 @@ import {
   Empty,
   Input,
   Modal,
+  Progress,
   Select,
   Skeleton,
   Space,
@@ -53,6 +55,7 @@ import {
   saveKnownSections,
 } from "../utils/dashboardSettings.js";
 import { normalizeName, parseDateTime } from "../utils/iisTransactions.js";
+import { secureSessionStorage, secureStorage } from "../utils/secureStorage.js";
 
 const { Text } = Typography;
 
@@ -259,6 +262,29 @@ const EMPTY_TRANSACTION_SUMMARY = {
   transactionTypes: [],
 };
 
+const DASHBOARD_LOAD_STEPS = [
+  {
+    key: "cache",
+    title: "Checking cached dashboard data",
+    detail: "Looking for a prepared payload for this session.",
+  },
+  {
+    key: "fetch",
+    title: "Fetching IIS monitoring data",
+    detail: "Requesting the latest cached MongoDB analytics from the server.",
+  },
+  {
+    key: "calculate",
+    title: "Calculating dashboard metrics",
+    detail: "Preparing totals, pending history, average days, trends, and section breakdowns.",
+  },
+  {
+    key: "render",
+    title: "Preparing dashboard view",
+    detail: "Binding filters, charts, tables, and export-ready rows.",
+  },
+];
+
 const RISK_OPTIONS = [
   { value: "all", label: "All Pending Levels" },
   { value: "none", label: "No Pending" },
@@ -333,23 +359,10 @@ const getPastHistory = (row) =>
     .filter(
       (entry) =>
         entry?.date &&
-        entry.count !== null &&
-        entry.count !== undefined &&
         new Date(entry.date).getTime() <= Date.now(),
     )
     .map((entry) => ({ ...entry, date: normalizeMonitoringSnapshotDate(entry.date) }))
     .sort((left, right) => new Date(left.date) - new Date(right.date));
-const latestUploadTime = (rows) =>
-  rows.reduce(
-    (latest, row) =>
-      Math.max(
-        latest,
-        safeDateTime(row.uploadedAt) ||
-          safeDateTime(row.createdAt) ||
-          safeDateTime(row.updatedAt),
-      ),
-    0,
-  );
 const initials = (value = "") =>
   String(value)
     .split(/\s+/)
@@ -571,8 +584,11 @@ const shiftMonthKey = (monthKey, offset) => {
 let _dashboardCache = {};
 let _dashboardRequest = {};
 const DASHBOARD_REFRESH_MS = 60000;
+const DASHBOARD_CLIENT_CACHE_TTL_MS = 2 * 60 * 1000;
 const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v7";
 const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v7";
+const DASHBOARD_SETUP_STATE_KEY = "embr3.dashboard.setup.state.v1";
+let _dashboardCacheTime = {};
 
 const dashboardModeKey = (publicMode) => (publicMode ? "public" : "private");
 const dashboardCacheStorageKey = (publicMode) =>
@@ -582,9 +598,11 @@ const loadSessionDashboardCache = (publicMode = false) => {
   const modeKey = dashboardModeKey(publicMode);
   if (_dashboardCache[modeKey]) return _dashboardCache[modeKey];
   try {
-    const stored = sessionStorage.getItem(dashboardCacheStorageKey(publicMode));
-    if (!stored) return null;
-    _dashboardCache[modeKey] = JSON.parse(stored);
+    const parsed = secureSessionStorage.getItemSync(dashboardCacheStorageKey(publicMode));
+    if (!parsed) return null;
+    const data = parsed?.data && parsed?.cachedAt ? parsed.data : parsed;
+    _dashboardCache[modeKey] = data;
+    _dashboardCacheTime[modeKey] = parsed?.cachedAt || Date.now();
     return _dashboardCache[modeKey];
   } catch {
     return null;
@@ -594,23 +612,85 @@ const loadSessionDashboardCache = (publicMode = false) => {
 const saveSessionDashboardCache = (data, publicMode = false) => {
   const modeKey = dashboardModeKey(publicMode);
   _dashboardCache[modeKey] = data;
+  _dashboardCacheTime[modeKey] = Date.now();
   try {
-    sessionStorage.setItem(
-      dashboardCacheStorageKey(publicMode),
-      JSON.stringify(data),
-    );
+    secureSessionStorage.setItemSync(dashboardCacheStorageKey(publicMode), { cachedAt: _dashboardCacheTime[modeKey], data });
   } catch {
     // Cache persistence is best-effort only.
   }
 };
 
+const hasFreshDashboardCache = (publicMode = false) => {
+  const modeKey = dashboardModeKey(publicMode);
+  return Boolean(
+    _dashboardCache[modeKey] &&
+      _dashboardCacheTime[modeKey] &&
+      Date.now() - _dashboardCacheTime[modeKey] < DASHBOARD_CLIENT_CACHE_TTL_MS,
+  );
+};
+
+const loadDashboardSetupState = () => {
+  try {
+    return secureStorage.getItemSync(DASHBOARD_SETUP_STATE_KEY);
+  } catch {
+    return null;
+  }
+};
+
+const saveDashboardSetupState = (state) => {
+  try {
+    secureStorage.setItemSync(DASHBOARD_SETUP_STATE_KEY, state);
+  } catch {
+    // Ignore storage limits; the live request still owns the setup state.
+  }
+};
+
+const clearDashboardSetupState = () => {
+  try {
+    secureStorage.removeItem(DASHBOARD_SETUP_STATE_KEY);
+  } catch {
+    // Ignore storage limits.
+  }
+};
+
+const formatElapsed = (ms = 0) => {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+};
+
+const progressFromSetupStatus = (status = {}) => {
+  if (status.step === "ready" || status.cacheReady) return 96;
+  if (status.step === "error") return 100;
+  const expected = toNumber(status.expectedTransactions) + toNumber(status.expectedPersonnel);
+  const loaded = toNumber(status.loadedTransactions) + toNumber(status.loadedPersonnel);
+  if (expected > 0 && loaded > 0) return Math.min(94, Math.max(38, Math.round((loaded / expected) * 86)));
+  const stepProgress = {
+    starting: 18,
+    counting: 26,
+    "loading-records": 46,
+    "calculating-analytics": 72,
+    "building-analytics": 82,
+    "merging-snapshots": 92,
+  };
+  return stepProgress[status.step] || 24;
+};
+
+const stepFromSetupStatus = (status = {}) => {
+  if (["calculating-analytics", "building-analytics"].includes(status.step)) return 2;
+  if (["merging-snapshots", "ready"].includes(status.step)) return 3;
+  if (["counting", "loading-records", "starting"].includes(status.step)) return 1;
+  return 0;
+};
+
 const getPublicVisitorId = () => {
   const key = "embr3.dashboard.public.visitorId";
   try {
-    const existing = localStorage.getItem(key);
+    const existing = secureStorage.getItemSync(key);
     if (existing) return existing;
     const generated = `visitor-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-    localStorage.setItem(key, generated);
+    secureStorage.setItemSync(key, generated);
     return generated;
   } catch {
     return `visitor-${Date.now().toString(36)}`;
@@ -825,25 +905,16 @@ function PendingPersonnelTable({
       />
     );
 
-  // Determine year range: January 1 of the latest history date's year
-  const latestMs = rows.reduce(
-    (max, row) =>
-      Math.max(max, row.latestDate ? new Date(row.latestDate).getTime() : 0),
-    0,
-  );
-  const latestYear = latestMs
-    ? new Date(latestMs).getFullYear()
-    : new Date().getFullYear();
-  const januaryStart = new Date(latestYear, 0, 1).getTime();
+  const extractionStart = Date.UTC(2026, 0, 1);
 
-  // Collect unique date keys (YYYY-MM-DD) from January to now across all top rows
+  // Collect unique date keys from the 2026 extraction window across the full filtered set.
   const allDateKeys = [
     ...new Set(
-      rows.flatMap((row) =>
+      data.flatMap((row) =>
         row.history
           .filter((entry) => {
             const t = new Date(entry.date).getTime();
-            return t >= januaryStart && t <= Date.now();
+            return t >= extractionStart && t <= Date.now();
           })
           .map((entry) => new Date(entry.date).toISOString().slice(0, 10)),
       ),
@@ -1795,9 +1866,121 @@ function TrendLineChart({ data }) {
   );
 }
 
+const SETUP_SLIDES = [
+  "Consolidates IIS transaction records into section-level monitoring views.",
+  "Highlights pending workloads, upload windows, trends, and average processing days.",
+  "Connects personnel records with transaction receivers for accountability checks.",
+  "Keeps dashboard data cached so refreshes can continue the active setup.",
+];
+
+function DashboardLoadingPanel({ activeStep, progress, publicMode, error, onRetry, onLogout, setupStatus, elapsedMs }) {
+  const currentStep = DASHBOARD_LOAD_STEPS[Math.min(activeStep, DASHBOARD_LOAD_STEPS.length - 1)];
+  const [slideIndex, setSlideIndex] = useState(0);
+  const expectedTotal = toNumber(setupStatus?.expectedTransactions) + toNumber(setupStatus?.expectedPersonnel);
+  const loadedTotal = toNumber(setupStatus?.loadedTransactions) + toNumber(setupStatus?.loadedPersonnel);
+  const dataCountLabel = expectedTotal > 0
+    ? `${formatNumber(loadedTotal)} / ${formatNumber(expectedTotal)} records`
+    : loadedTotal > 0
+      ? `${formatNumber(loadedTotal)} records loaded`
+      : "Preparing record count";
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setSlideIndex((current) => (current + 1) % SETUP_SLIDES.length);
+    }, 4200);
+    return () => window.clearInterval(intervalId);
+  }, []);
+
+  return (
+    <div className="dashboard-loading-shell">
+      <motion.div
+        className="dashboard-loading-panel"
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.28 }}
+      >
+        <div className="dashboard-loading-header">
+          <div>
+            <Text className="dashboard-title-eyebrow">
+              {publicMode ? "Public dashboard startup" : "Admin dashboard startup"}
+            </Text>
+            <h1>Preparing IIS Transaction Dashboard</h1>
+            <Text type="secondary">{setupStatus?.process || currentStep.detail}</Text>
+          </div>
+          <Progress
+            type="circle"
+            percent={progress}
+            format={() => <DatabaseOutlined />}
+            size={86}
+            strokeColor="#1677ff"
+            trailColor="rgba(15, 23, 42, 0.08)"
+          />
+        </div>
+        <div className="dashboard-loading-metrics">
+          <div>
+            <span>Process running</span>
+            <strong>{setupStatus?.process || currentStep.title}</strong>
+          </div>
+          <div>
+            <span>Data loading</span>
+            <strong>{dataCountLabel}</strong>
+          </div>
+          <div>
+            <span>Elapsed time</span>
+            <strong>{formatElapsed(elapsedMs)}</strong>
+          </div>
+        </div>
+        <div className="dashboard-loading-slide" aria-live="polite">
+          <AnimatePresence mode="wait">
+            <motion.span
+              key={slideIndex}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.28 }}
+            >
+              {SETUP_SLIDES[slideIndex]}
+            </motion.span>
+          </AnimatePresence>
+        </div>
+        <div className="dashboard-loading-steps">
+          {DASHBOARD_LOAD_STEPS.map((step, index) => {
+            const status = index < activeStep ? "done" : index === activeStep ? "active" : "waiting";
+            return (
+              <div className={`dashboard-loading-step is-${status}`} key={step.key}>
+                <span>{index + 1}</span>
+                <div>
+                  <strong>{step.title}</strong>
+                  <Text type="secondary">{step.detail}</Text>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {error ? (
+          <Alert
+            type="error"
+            showIcon
+            message="Dashboard startup did not complete"
+            description={error}
+            action={<Button size="small" onClick={onRetry}>Retry</Button>}
+          />
+        ) : null}
+        {!publicMode && (
+          <div className="dashboard-loading-actions">
+            <Button type="primary" icon={<LogoutOutlined />} onClick={onLogout} danger>
+              Log out
+            </Button>
+          </div>
+        )}
+      </motion.div>
+    </div>
+  );
+}
+
 export default function DashboardPage({ publicMode = false }) {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const dashboardRunRef = useRef(0);
   const visitorIdRef = useRef(publicMode ? getPublicVisitorId() : "");
   const [dashboardSettings, setDashboardSettings] = useState(() =>
@@ -1835,6 +2018,11 @@ export default function DashboardPage({ publicMode = false }) {
       },
   );
   const [loading, setLoading] = useState(!cachedDashboard);
+  const [startupLoading, setStartupLoading] = useState(!cachedDashboard);
+  const [loadProgress, setLoadProgress] = useState(cachedDashboard ? 100 : 8);
+  const [loadStep, setLoadStep] = useState(cachedDashboard ? DASHBOARD_LOAD_STEPS.length - 1 : 0);
+  const [setupStatus, setSetupStatus] = useState(() => loadDashboardSetupState() || null);
+  const [elapsedNow, setElapsedNow] = useState(() => Date.now());
   const [error, setError] = useState("");
   const [detail, setDetail] = useState(null);
   const [chartModal, setChartModal] = useState(null);
@@ -1850,20 +2038,55 @@ export default function DashboardPage({ publicMode = false }) {
   const setFilter = (key, value) =>
     setFilters((current) => ({ ...current, [key]: value }));
 
+  const advanceStartup = useCallback((step, progress) => {
+    setLoadStep((current) => Math.max(current, step));
+    setLoadProgress((current) => Math.max(current, progress));
+  }, []);
+
+  const applySetupStatus = useCallback((status = {}) => {
+    if (!status || publicMode) return;
+    setSetupStatus(status);
+    saveDashboardSetupState(status);
+    setLoadStep((current) => Math.max(current, stepFromSetupStatus(status)));
+    setLoadProgress((current) => Math.max(current, progressFromSetupStatus(status)));
+  }, [publicMode]);
+
   const loadDashboard = useCallback(
     async ({ forceRefresh = false, silent = false } = {}) => {
       const runId = dashboardRunRef.current + 1;
       dashboardRunRef.current = runId;
       const modeKey = dashboardModeKey(publicMode);
-      const hasCache = !publicMode && Boolean(_dashboardCache[modeKey]);
-      if (!forceRefresh && hasCache) {
+      const hasCache = Boolean(_dashboardCache[modeKey]);
+      if (!forceRefresh && hasFreshDashboardCache(publicMode)) {
         setDashboardData(_dashboardCache[modeKey]);
+        clearDashboardSetupState();
+        setStartupLoading(false);
+        setLoadStep(DASHBOARD_LOAD_STEPS.length - 1);
+        setLoadProgress(100);
         setLoading(false);
+        return;
       } else if (!silent) {
         setLoading(true);
       }
+      if (!forceRefresh && hasCache && silent) {
+        setDashboardData(_dashboardCache[modeKey]);
+      }
 
       setError("");
+      if (!publicMode && !silent && startupLoading) {
+        const persisted = loadDashboardSetupState();
+        if (persisted?.running || persisted?.startedAt) {
+          applySetupStatus(persisted);
+        } else {
+          applySetupStatus({
+            running: true,
+            process: 'Starting admin dashboard data setup',
+            step: 'starting',
+            startedAt: Date.now(),
+          });
+        }
+      }
+      if (!silent && startupLoading) advanceStartup(1, 34);
       try {
         if (!_dashboardRequest[modeKey] || forceRefresh) {
           _dashboardRequest[modeKey] = publicMode
@@ -1876,6 +2099,7 @@ export default function DashboardPage({ publicMode = false }) {
         }
 
         if (publicMode) {
+          if (!silent && startupLoading) advanceStartup(2, 68);
           const publicResult = await _dashboardRequest[modeKey];
           const publicData = publicResult.data.data || {};
           const nextData = {
@@ -1888,11 +2112,15 @@ export default function DashboardPage({ publicMode = false }) {
           };
 
           if (runId !== dashboardRunRef.current) return;
+          if (!silent && startupLoading) advanceStartup(3, 92);
           saveSessionDashboardCache(nextData, publicMode);
           setDashboardData(nextData);
+          setLoadProgress(100);
+          setStartupLoading(false);
           return;
         }
 
+        if (!silent && startupLoading) advanceStartup(2, 68);
         const dashboardResult = await _dashboardRequest[modeKey];
         const privateData = dashboardResult.data || {};
         const nextData = {
@@ -1905,12 +2133,19 @@ export default function DashboardPage({ publicMode = false }) {
         };
 
         if (runId !== dashboardRunRef.current) return;
+        if (!silent && startupLoading) advanceStartup(3, 92);
         saveSessionDashboardCache(nextData, publicMode);
+        clearDashboardSetupState();
+        clearDashboardSetupState();
         setDashboardData(nextData);
+        setLoadProgress(100);
+        setStartupLoading(false);
       } catch (err) {
         const msg = getApiMessage(err, "Failed to load dashboard analytics.");
         if (_dashboardCache[modeKey]) {
           setDashboardData(_dashboardCache[modeKey]);
+          setStartupLoading(false);
+          setLoadProgress(100);
           if (!silent)
             messageApi.warning(
               "Showing cached dashboard analytics while the server refresh is unavailable.",
@@ -1922,7 +2157,7 @@ export default function DashboardPage({ publicMode = false }) {
         if (!silent) setLoading(false);
       }
     },
-    [messageApi, publicMode],
+    [advanceStartup, applySetupStatus, messageApi, publicMode, startupLoading],
   );
 
   useEffect(() => {
@@ -1930,11 +2165,48 @@ export default function DashboardPage({ publicMode = false }) {
   }, [loadDashboard]);
 
   useEffect(() => {
+    if (!startupLoading || !loading || error) return undefined;
+    const intervalId = window.setInterval(() => {
+      setLoadProgress((current) => {
+        if (current >= 94) return current;
+        const next = current + (current < 40 ? 7 : current < 70 ? 4 : 2);
+        return Math.min(next, 94);
+      });
+    }, 450);
+    return () => window.clearInterval(intervalId);
+  }, [error, loading, startupLoading]);
+
+  useEffect(() => {
+    if (publicMode || !startupLoading) return undefined;
+    let mounted = true;
+    const pollSetupStatus = async () => {
+      try {
+        const { data } = await dashboardApi.getSetupStatus();
+        if (mounted) applySetupStatus(data || {});
+      } catch {
+        // The primary dashboard request will surface the actual startup error.
+      }
+    };
+    pollSetupStatus();
+    const intervalId = window.setInterval(pollSetupStatus, 1200);
+    return () => {
+      mounted = false;
+      window.clearInterval(intervalId);
+    };
+  }, [applySetupStatus, publicMode, startupLoading]);
+
+  useEffect(() => {
+    if (!startupLoading) return undefined;
+    const intervalId = window.setInterval(() => setElapsedNow(Date.now()), 1000);
+    return () => window.clearInterval(intervalId);
+  }, [startupLoading]);
+
+  useEffect(() => {
     const refresh = () => {
       loadDashboard({ forceRefresh: true, silent: true });
     };
     const refreshIfVisible = () => {
-      if (!document.hidden) loadDashboard({ forceRefresh: true, silent: true });
+      if (!document.hidden) loadDashboard({ silent: true });
     };
     const intervalId = window.setInterval(
       refreshIfVisible,
@@ -1961,8 +2233,9 @@ export default function DashboardPage({ publicMode = false }) {
   const analytics = useMemo(() => {
     const rawMonitoringDetails = dashboardData.monitoringRows.map((row) => {
       const history = getPastHistory(row);
-      const latest = history[history.length - 1] || null;
-      const previous = history[history.length - 2] || null;
+      const countedHistory = history.filter((entry) => entry.count !== null && entry.count !== undefined);
+      const latest = countedHistory[countedHistory.length - 1] || null;
+      const previous = countedHistory[countedHistory.length - 2] || null;
       const section = sectionName(normalizeSection(row.section));
       const current = toNumber(latest?.count ?? row.latestPendingCount);
       return {
@@ -1999,15 +2272,16 @@ export default function DashboardPage({ publicMode = false }) {
         if (!entry?.date) return;
         const key = new Date(entry.date).toISOString().slice(0, 10);
         const existing = historyByDate.get(key);
-        const count = toNumber(entry.count);
-        if (existing && toNumber(existing.count) >= count) return;
+        const count = entry.count === null || entry.count === undefined ? null : toNumber(entry.count);
+        if (existing && count !== null && toNumber(existing.count) >= count) return;
         const nextEntry = { ...entry, count };
         historyByDate.set(key, nextEntry);
       });
       const history = [...historyByDate.values()]
         .sort((left, right) => new Date(left.date) - new Date(right.date));
-      const latest = history[history.length - 1] || null;
-      const previous = history[history.length - 2] || null;
+      const countedHistory = history.filter((entry) => entry.count !== null && entry.count !== undefined);
+      const latest = countedHistory[countedHistory.length - 1] || null;
+      const previous = countedHistory[countedHistory.length - 2] || null;
       const current = toNumber(latest?.count);
       return {
         ...row,
@@ -2205,16 +2479,6 @@ export default function DashboardPage({ publicMode = false }) {
       normalizedTransactionSections,
       { section: "all" },
     );
-    const latestTransactionSectionTime =
-      toNumber(transactionSummary.latestDataTime) ||
-      transactionSections.reduce(
-        (latest, row) => Math.max(latest, toNumber(row.latest)),
-        0,
-      );
-    const latestTime = Math.max(
-      latestUploadTime(dashboardData.monitoringRows),
-      toNumber(transactionSummary.latestTime),
-    );
     const latestCountDate = allMonitoringDetails.reduce(
       (latest, row) =>
         Math.max(
@@ -2222,6 +2486,17 @@ export default function DashboardPage({ publicMode = false }) {
           row.latestDate ? new Date(row.latestDate).getTime() : 0,
         ),
       0,
+    );
+    const latestTransactionSectionTime =
+      toNumber(transactionSummary.latestDataTime) ||
+      transactionSections.reduce(
+        (latest, row) => Math.max(latest, toNumber(row.latest)),
+        0,
+      );
+    const latestTime = Math.max(
+      toNumber(transactionSummary.latestDataTime),
+      toNumber(transactionSummary.latestTime),
+      latestCountDate,
     );
 
     return {
@@ -2480,8 +2755,8 @@ export default function DashboardPage({ publicMode = false }) {
     if (!publicMode || loading) return;
     try {
       const key = "embr3.dashboard.public.tourSeen";
-      if (localStorage.getItem(key)) return;
-      localStorage.setItem(key, "1");
+      if (secureStorage.getItemSync(key)) return;
+      secureStorage.setItemSync(key, "1");
       window.setTimeout(() => openDashboardTour(), 350);
     } catch {
       window.setTimeout(() => setTourOpen(true), 350);
@@ -2555,6 +2830,24 @@ export default function DashboardPage({ publicMode = false }) {
 
     return items;
   }, [analytics.grandAverageHistory, error]);
+
+  if (startupLoading) {
+    return (
+      <>
+        {contextHolder}
+        <DashboardLoadingPanel
+          activeStep={loadStep}
+          progress={loadProgress}
+          publicMode={publicMode}
+          error={error}
+          onRetry={() => loadDashboard({ forceRefresh: true })}
+          onLogout={logout}
+          setupStatus={setupStatus}
+          elapsedMs={(setupStatus?.startedAt ? elapsedNow - new Date(setupStatus.startedAt).getTime() : 0)}
+        />
+      </>
+    );
+  }
 
   return (
     <>

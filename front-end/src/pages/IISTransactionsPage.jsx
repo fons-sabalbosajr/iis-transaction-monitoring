@@ -56,6 +56,7 @@ import {
   statusColor,
   typeColor
 } from '../utils/iisTransactions.js';
+import { secureSessionStorage } from '../utils/secureStorage.js';
 
 const { Text, Title } = Typography;
 
@@ -69,9 +70,9 @@ const TX_GROUP_CACHE_KEY = 'embr3.iisTransactions.receiverGroups.v5';
 const loadSessionTxGroupCache = () => {
   if (_txGroupCache) return _txGroupCache;
   try {
-    const stored = sessionStorage.getItem(TX_GROUP_CACHE_KEY);
+    const stored = secureSessionStorage.getItemSync(TX_GROUP_CACHE_KEY);
     if (!stored) return null;
-    _txGroupCache = JSON.parse(stored);
+    _txGroupCache = stored;
     return _txGroupCache;
   } catch {
     return null;
@@ -81,7 +82,7 @@ const loadSessionTxGroupCache = () => {
 const saveSessionTxGroupCache = (groups) => {
   _txGroupCache = groups;
   try {
-    sessionStorage.setItem(TX_GROUP_CACHE_KEY, JSON.stringify(groups));
+    secureSessionStorage.setItemSync(TX_GROUP_CACHE_KEY, groups);
   } catch {
     // Summary cache persistence is best-effort only.
   }
@@ -1197,7 +1198,7 @@ export default function IISTransactionsPage() {
               current: txPagination.current,
               pageSize: txPagination.pageSize,
               showSizeChanger: true,
-              pageSizeOptions: [8, 16, 32, 50],
+              pageSizeOptions: ['8', '16', '32', '50'],
               showTotal: (total) => `${total} receiver${total === 1 ? '' : 's'}`,
               onChange: (current, pageSize) => setTxPagination({ current, pageSize })
             }}
@@ -1291,6 +1292,12 @@ export default function IISTransactionsPage() {
           showTotal: (total) => `${total} personnel`,
           onChange: (current, pageSize) => setSummaryPagination({ current, pageSize })
         }}
+        onChange={(nextPagination) =>
+          setSummaryPagination({
+            current: nextPagination.current || 1,
+            pageSize: nextPagination.pageSize || summaryPagination.pageSize,
+          })
+        }
         locale={{ emptyText: 'No personnel data available yet.' }}
       />
     </Card>
@@ -1315,7 +1322,7 @@ export default function IISTransactionsPage() {
           <Text type="secondary" style={{ fontSize: 12 }}>Receiver-focused transaction threads from uploaded IIS Excel extracts</Text>
         </div>
         <Space wrap>
-          <Button icon={<ReloadOutlined />} onClick={() => { _txCache = null; _txGroupCache = null; sessionStorage.removeItem(TX_GROUP_CACHE_KEY); loadData(); }} loading={loading}>Reload</Button>
+          <Button icon={<ReloadOutlined />} onClick={() => { _txCache = null; _txGroupCache = null; secureSessionStorage.removeItem(TX_GROUP_CACHE_KEY); loadData(); }} loading={loading}>Reload</Button>
           {activeTab === 'transactions' && (
             <Button icon={<DownloadOutlined />} disabled={receiverGroups.length === 0} onClick={openExportModal}>Export CSV</Button>
           )}

@@ -28,7 +28,7 @@ export const clearIisDataClientCaches = () => {
       'embr3.iisTransactions.receiverGroups.v2',
       'embr3.iisTransactions.receiverGroups.v3',
       'embr3.iisTransactions.receiverGroups.v4',
-    ].forEach((key) => sessionStorage.removeItem(key));
+    ].forEach((key) => secureSessionStorage.removeItem(key));
   } catch {
     // Session cache cleanup is best-effort.
   }

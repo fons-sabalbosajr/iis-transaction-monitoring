@@ -27,9 +27,10 @@ import BrandLogo from '../components/BrandLogo.jsx';
 import ProfileModal from '../components/ProfileModal.jsx';
 import { useAuth } from '../context/useAuth.js';
 import { useTheme } from '../context/ThemeContext.jsx';
-import { adminApi, personnelApi, transactionApi } from '../services/api.js';
+import { adminApi, dashboardApi, personnelApi, transactionApi } from '../services/api.js';
 import { addAppNotification, listAppNotifications, markAllNotificationsRead } from '../utils/appNotifications.js';
 import { canEdit, hasAccess } from '../utils/accessPolicy.js';
+import { secureStorage } from '../utils/secureStorage.js';
 
 const { Header, Sider, Content, Footer } = Layout;
 const { useBreakpoint } = Grid;
@@ -87,6 +88,7 @@ export default function AppLayout() {
   const [appLogNotifs, setAppLogNotifs] = useState([]);
   const [currentTime, setCurrentTime] = useState(() => new Date());
   const [sourceConfig, setSourceConfig] = useState({ mode: 'excel', label: 'Excel Uploading' });
+  const [dashboardSetupStatus, setDashboardSetupStatus] = useState(null);
   const { user, logout } = useAuth();
   const { isDark, toggleMode } = useTheme();
   const screens = useBreakpoint();
@@ -98,6 +100,7 @@ export default function AppLayout() {
   const canCheckHrpms = canEdit(user, 'iis_personnel_sync');
   const isGuestUser = user?.role === 'guest';
   const canViewAppLogs = user?.role === 'admin' || hasAccess(user, 'page_developer');
+  const dashboardSetupActive = user?.role === 'admin' && Boolean(dashboardSetupStatus?.running);
 
   const loadEmployeeSearchData = useCallback(async () => {
     if (_headerEmployeeRows?.length) {
@@ -162,6 +165,34 @@ export default function AppLayout() {
   }, []);
 
   useEffect(() => {
+    if (user?.role !== 'admin') {
+      setDashboardSetupStatus(null);
+      return undefined;
+    }
+    let mounted = true;
+    const loadSetupStatus = async () => {
+      try {
+        const { data } = await dashboardApi.getSetupStatus();
+        if (mounted) setDashboardSetupStatus(data || null);
+      } catch {
+        if (mounted) setDashboardSetupStatus(null);
+      }
+    };
+    loadSetupStatus();
+    const intervalId = window.setInterval(loadSetupStatus, 1500);
+    return () => {
+      mounted = false;
+      window.clearInterval(intervalId);
+    };
+  }, [user?.role]);
+
+  useEffect(() => {
+    if (dashboardSetupActive && location.pathname !== '/dashboard') {
+      navigate('/dashboard', { replace: true });
+    }
+  }, [dashboardSetupActive, location.pathname, navigate]);
+
+  useEffect(() => {
     if (!canViewAppLogs) {
       setAppLogNotifs([]);
       return undefined;
@@ -173,7 +204,7 @@ export default function AppLayout() {
         const { data } = await adminApi.getLogNotifications();
         if (!mounted) return;
         const logs = data.logs || [];
-        const lastSeen = Number(localStorage.getItem(APP_LOG_LAST_SEEN_KEY) || 0);
+        const lastSeen = Number(secureStorage.getItemSync(APP_LOG_LAST_SEEN_KEY) || 0);
         setAppLogNotifs(logs.map((log) => ({
           id: `log-${log._id}`,
           type: log.level === 'error' ? 'error' : log.level === 'warn' ? 'warning' : 'info',
@@ -243,7 +274,7 @@ export default function AppLayout() {
     if (sysNotifs.some((item) => !item.read)) markAllNotificationsRead().catch(() => {});
     const latestLogTime = appLogNotifs.reduce((latest, item) => Math.max(latest, new Date(item.createdAt).getTime()), 0);
     if (latestLogTime) {
-      localStorage.setItem(APP_LOG_LAST_SEEN_KEY, String(latestLogTime));
+      secureStorage.setItemSync(APP_LOG_LAST_SEEN_KEY, String(latestLogTime));
       setAppLogNotifs((prev) => prev.map((item) => ({ ...item, read: true })));
     }
   };
@@ -396,24 +427,30 @@ export default function AppLayout() {
   }, [collapsed, selectedKey]);
 
   const menuItems = useMemo(() => {
+    const navLabel = (path, label) => dashboardSetupActive && path !== '/dashboard'
+      ? <span>{label}</span>
+      : <Link to={path}>{label}</Link>;
     const iisChildren = [
       {
         key: '/iis-monitoring',
         accessKey: 'page_table_manager',
         icon: <BarChartOutlined />,
-        label: <Link to="/iis-monitoring">Monitoring</Link>
+        disabled: dashboardSetupActive,
+        label: navLabel('/iis-monitoring', 'Monitoring')
       },
       {
         key: '/iis-transactions',
         accessKey: 'page_iis_transactions',
         icon: <FileTextOutlined />,
-        label: <Link to="/iis-transactions">Transactions</Link>
+        disabled: dashboardSetupActive,
+        label: navLabel('/iis-transactions', 'Transactions')
       },
       {
         key: '/iis-accounts',
         accessKey: 'page_iis_accounts',
         icon: <UserSwitchOutlined />,
-        label: <Link to="/iis-accounts">Accounts</Link>
+        disabled: dashboardSetupActive,
+        label: navLabel('/iis-accounts', 'Accounts')
       }
     ].filter((item) => hasAccess(user, item.accessKey));
 
@@ -422,11 +459,12 @@ export default function AppLayout() {
         key: '/dashboard',
         accessKey: 'page_dashboard',
         icon: <DashboardOutlined />,
-        label: <Link to="/dashboard">Dashboard</Link>
+        label: navLabel('/dashboard', 'Dashboard')
       },
       iisChildren.length > 0 && {
         key: 'iis',
         icon: <CloudServerOutlined />,
+        disabled: dashboardSetupActive,
         label: 'IIS Data Management',
         children: iisChildren
       },
@@ -434,18 +472,20 @@ export default function AppLayout() {
         key: '/settings',
         accessKey: 'page_settings',
         icon: <SettingOutlined />,
-        label: <Link to="/settings">Settings</Link>
+        disabled: dashboardSetupActive,
+        label: navLabel('/settings', 'Settings')
       },
       {
         key: '/developer',
         accessKey: 'page_developer',
         icon: <CodeOutlined />,
-        label: <Link to="/developer">Developer Manager</Link>
+        disabled: dashboardSetupActive,
+        label: navLabel('/developer', 'Developer Manager')
       }
     ];
 
     return items.filter((item) => item && (!item.accessKey || hasAccess(user, item.accessKey)));
-  }, [user]);
+  }, [dashboardSetupActive, user]);
 
   const userMenuItems = useMemo(() => [
     {
@@ -541,6 +581,7 @@ export default function AppLayout() {
           {!isGuestUser && (
             <AutoComplete
               className="header-employee-search"
+              disabled={dashboardSetupActive}
               placeholder="Search employees..."
               prefix={<SearchOutlined />}
               options={employeeSearchOptions}
@@ -558,6 +599,11 @@ export default function AppLayout() {
 
           {/* Right: actions pushed to far right */}
           <div className="header-actions">
+            {dashboardSetupActive && (
+              <Tag color="processing" icon={<FieldTimeOutlined />} className="dashboard-setup-lock-tag">
+                Dashboard setup running
+              </Tag>
+            )}
             <div className="header-datetime">
               <span className="header-datetime-date">
                 {currentTime.toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: '2-digit', year: 'numeric' })}
@@ -682,13 +728,15 @@ export default function AppLayout() {
                                 <Row gutter={[12, 12]}>
                                   <Col xs={24} lg={8}>
                                     <Card size="small" title="Document Type Mix" className="employee-profile-panel">
-                                      {employeeTypeRows.length ? employeeTypeRows.map((row) => (
-                                        <div className="employee-profile-bar-row" key={row.key}>
-                                          <span>{row.type}</span>
-                                          <i><b style={{ width: `${Math.max(4, (row.count / employeeMaxTypeCount) * 100)}%` }} /></i>
-                                          <strong>{row.count}</strong>
-                                        </div>
-                                      )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No document type data" />}
+                                      <div className="employee-profile-document-type-list">
+                                        {employeeTypeRows.length ? employeeTypeRows.map((row) => (
+                                          <div className="employee-profile-bar-row" key={row.key}>
+                                            <span>{row.type}</span>
+                                            <i><b style={{ width: `${Math.max(4, (row.count / employeeMaxTypeCount) * 100)}%` }} /></i>
+                                            <strong>{row.count}</strong>
+                                          </div>
+                                        )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No document type data" />}
+                                      </div>
                                     </Card>
                                   </Col>
                                   <Col xs={24} lg={8}>
@@ -734,12 +782,14 @@ export default function AppLayout() {
                               label: 'Recent Transactions',
                               children: (
                                 <Table
+                                  className="employee-profile-table"
                                   size="small"
                                   rowKey={(row) => row._id || row.id || row.transactionKey}
                                   dataSource={employeeTransactions}
                                   pagination={{
                                     pageSize: 8,
                                     showSizeChanger: true,
+                                    size: 'small',
                                     pageSizeOptions: ['8', '15', '30', '50', '100'],
                                     showTotal: (total, range) => `${range[0]}-${range[1]} of ${total}`,
                                   }}
@@ -780,10 +830,17 @@ export default function AppLayout() {
                     <Skeleton active paragraph={{ rows: 10 }} />
                   ) : (
                     <Table
+                      className="employee-profile-table"
                       size="small"
                       rowKey={(row) => row._id || row.id || row.transactionKey}
                       dataSource={employeeTransactions}
-                      pagination={{ pageSize: 8, showSizeChanger: true, pageSizeOptions: ['8', '15', '30', '50'] }}
+                      pagination={{
+                        pageSize: 8,
+                        showSizeChanger: true,
+                        size: 'small',
+                        pageSizeOptions: ['8', '15', '30', '50', '100'],
+                        showTotal: (total, range) => `${range[0]}-${range[1]} of ${total}`,
+                      }}
                       scroll={{ x: 1050 }}
                       columns={[
                         { title: 'IIS No.', dataIndex: 'transactionNo', key: 'transactionNo', width: 150 },

@@ -1223,12 +1223,17 @@ function PersonnelTab() {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState([]);
   const [statusFilter, setStatusFilter] = useState([]);
+  const [personnelPagination, setPersonnelPagination] = useState({ current: 1, pageSize: 20 });
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsData, setDetailsData] = useState(null);
   const [messageApi, ctxHolder] = message.useMessage();
   const canViewDetails = hasAccess(user, "iis_personnel_details", "view");
   const canSyncHrpms = canEdit(user, "iis_personnel_sync");
+
+  useEffect(() => {
+    setPersonnelPagination((prev) => ({ ...prev, current: 1 }));
+  }, [search, typeFilter, statusFilter]);
 
   // IIS monitoring data for resigned employees (lazy-loaded)
   const [monitoringRows, setMonitoringRows] = useState(() => _accountsMonitoringCache || []);
@@ -1676,10 +1681,22 @@ function PersonnelTab() {
                       ),
                     }}
                     pagination={{
-                      pageSize: 20,
+                      current: personnelPagination.current,
+                      pageSize: personnelPagination.pageSize,
                       showSizeChanger: true,
+                      pageSizeOptions: ["20", "50", "100", "200"],
                       showTotal: (t) => `${t} employees`,
+                      onChange: (current, pageSize) =>
+                        setPersonnelPagination({ current, pageSize }),
+                      onShowSizeChange: (_current, pageSize) =>
+                        setPersonnelPagination({ current: 1, pageSize }),
                     }}
+                    onChange={(nextPagination) =>
+                      setPersonnelPagination({
+                        current: nextPagination.current || 1,
+                        pageSize: nextPagination.pageSize || personnelPagination.pageSize,
+                      })
+                    }
                     components={{
                       body: {
                         row: ({ children, ...props }) => (
