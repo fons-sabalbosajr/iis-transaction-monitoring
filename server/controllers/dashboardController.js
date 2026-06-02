@@ -1,5 +1,5 @@
 import IISTransaction from '../models/IISTransaction.js';
-import { getCachedMonitoringSummaries, getIisDataCacheStatus, getIisDataCacheVersion } from '../services/iisDataCacheService.js';
+import { getCachedIisAnalytics, getCachedMonitoringSummaries, getIisDataCacheStatus, getIisDataCacheVersion } from '../services/iisDataCacheService.js';
 import { loadDataVizMonitoringRows, loadUnitHistory, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
 import { formatUtcDateLabel, normalizePersonKey, parseIisDateTime, toDateKey } from '../utils/iisTransactionAnalytics.js';
 import { normalizeSection } from '../utils/sectionAliases.js';
@@ -21,6 +21,7 @@ const DASHBOARD_PAYLOAD_TTL_MS = 5 * 60 * 1000;
 const LATEST_UPLOAD_WINDOW_MS = 2 * 60 * 60 * 1000;
 let dashboardPayloadCache = null;
 let dashboardPayloadRequest = null;
+let publicDashboardPayloadRequest = null;
 let dashboardSetupStatus = {
   running: false,
   process: 'Ready',
@@ -219,28 +220,33 @@ const monitoringMetaFromRows = (rows = []) => {
   };
 };
 
-const buildDashboardAnalyticsPayloadFresh = async () => {
+const buildDashboardAnalyticsPayloadFresh = async ({ trackSetup = true } = {}) => {
   const startedAt = Date.now();
-  updateDashboardSetupStatus({
-    running: true,
-    process: 'Starting admin dashboard data setup',
-    step: 'starting',
-    startedAt,
-    endedAt: null,
-    error: '',
-  });
-  const [latestUploadAnalytics, weeklyHistory, unitHistory, storedMonitoringRows] = await Promise.all([
+  if (trackSetup) {
+    updateDashboardSetupStatus({
+      running: true,
+      process: 'Starting admin dashboard data setup',
+      step: 'starting',
+      startedAt,
+      endedAt: null,
+      error: '',
+    });
+  }
+  const [latestUploadAnalytics, weeklyHistory, unitHistory, storedMonitoringRows, iisAnalytics] = await Promise.all([
     loadLatestUploadAnalytics(),
     loadWeeklyHistory(),
     loadUnitHistory(),
     getCachedMonitoringSummaries(),
+    getCachedIisAnalytics({ waitForFresh: false }),
   ]);
   const fallbackDataViz = storedMonitoringRows.length ? null : await loadDataVizMonitoringRows();
-  updateDashboardSetupStatus({
-    running: true,
-    process: 'Merging IIS records with workbook snapshots',
-    step: 'merging-snapshots',
-  });
+  if (trackSetup) {
+    updateDashboardSetupStatus({
+      running: true,
+      process: 'Merging IIS records with workbook snapshots',
+      step: 'merging-snapshots',
+    });
+  }
   const dataViz = fallbackDataViz || monitoringMetaFromRows(storedMonitoringRows);
   const workbookRows = fallbackDataViz?.rows || [];
   const sourceMonitoringRows = storedMonitoringRows.length ? storedMonitoringRows : workbookRows;
@@ -249,18 +255,21 @@ const buildDashboardAnalyticsPayloadFresh = async () => {
   const uploadBatch = latestUploadAnalytics.latestUploadBatch || null;
   const uploadBatchNewerThanWorkbook = Boolean(uploadBatch?.endTime && uploadBatch.endTime > new Date(dataViz.latestDate || latestWeekly?.date || 0).getTime());
   const useUploadBatch = Boolean(uploadBatchNewerThanWorkbook && (!weeklyHistory.latestTotal || uploadBatch.count >= weeklyHistory.latestTotal * 0.85));
+  const useIisAnalytics = Boolean(iisAnalytics?.currentWindow?.total);
   const latestUnit = unitHistory.snapshots.find((point) => point.key === dataViz.latestKey)
     || unitHistory.snapshots[unitHistory.snapshots.length - 1]
     || null;
-  const totalTransactions = useUploadBatch ? uploadBatch.count : (useWorkbook ? weeklyHistory.latestTotal : sourceMonitoringRows.reduce((sum, row) => sum + Number(row.latestPendingCount || 0), 0));
-  const previousTotalTransactions = useUploadBatch && useWorkbook ? weeklyHistory.latestTotal : (useWorkbook ? weeklyHistory.previousTotal : sourceMonitoringRows.reduce((sum, row) => sum + Number(row.previousPendingCount || 0), 0));
-  const rawUnitTrend = unitHistory.snapshots;
+  const totalTransactions = useIisAnalytics ? iisAnalytics.currentWindow.total : (useUploadBatch ? uploadBatch.count : (useWorkbook ? weeklyHistory.latestTotal : sourceMonitoringRows.reduce((sum, row) => sum + Number(row.latestPendingCount || 0), 0)));
+  const previousTotalTransactions = useIisAnalytics ? (iisAnalytics.previousWindow?.total || 0) : (useUploadBatch && useWorkbook ? weeklyHistory.latestTotal : (useWorkbook ? weeklyHistory.previousTotal : sourceMonitoringRows.reduce((sum, row) => sum + Number(row.previousPendingCount || 0), 0)));
+  const rawUnitTrend = useIisAnalytics && iisAnalytics.unitTrend?.length ? iisAnalytics.unitTrend : unitHistory.snapshots;
   const unitTrend = rawUnitTrend.map((point) => ({
     ...point,
     sections: mergeNormalizedSections(point.sections),
   }));
   const sectionMap = new Map();
-  const sectionSource = !useUploadBatch && useWorkbook && latestUnit
+  const sectionSource = useIisAnalytics && iisAnalytics.transactionSections?.length
+    ? iisAnalytics.transactionSections
+    : !useUploadBatch && useWorkbook && latestUnit
     ? Object.entries(latestUnit.sections || {}).map(([section, count]) => ({ section, count, latest: latestUnit.key }))
     : latestUploadAnalytics.transactionSections;
   sectionSource.forEach((row) => {
@@ -273,21 +282,26 @@ const buildDashboardAnalyticsPayloadFresh = async () => {
   const transactionSections = [...sectionMap.values()]
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count);
-  const transactionTypes = (latestUploadAnalytics.transactionTypes || [])
+  const transactionTypes = ((useIisAnalytics && iisAnalytics.transactionTypes?.length ? iisAnalytics.transactionTypes : latestUploadAnalytics.transactionTypes) || [])
     .map((row) => ({
       ...row,
       sections: mergeNormalizedSections(row.sections || {}),
     }))
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count);
-  const trend = useWorkbook
-    ? workbookTrend(weeklyHistory.monthlyTotals, useUploadBatch ? uploadBatch : null)
-    : [];
+  const trend = useIisAnalytics && iisAnalytics.monthlyTrend?.length
+    ? iisAnalytics.monthlyTrend
+    : (useWorkbook ? workbookTrend(weeklyHistory.monthlyTotals, useUploadBatch ? uploadBatch : null) : []);
   const workbookMonitoringRows = dashboardMonitoringRows(sourceMonitoringRows);
-  const monitoringRows = useUploadBatch
+  const iisMonitoringRows = dashboardMonitoringRows(iisAnalytics?.monitoringRows || []);
+  const monitoringRows = useIisAnalytics
+    ? [...workbookMonitoringRows, ...iisMonitoringRows]
+    : useUploadBatch
     ? [...workbookMonitoringRows, ...(latestUploadAnalytics.monitoringRows || [])]
     : workbookMonitoringRows;
-  const uploadBatchDataTime = uploadBatch?.dataEndTime || uploadBatch?.endTime || 0;
+  const activeWindow = useIisAnalytics ? iisAnalytics.currentWindow : null;
+  const previousWindow = useIisAnalytics ? iisAnalytics.previousWindow : null;
+  const uploadBatchDataTime = useIisAnalytics ? activeWindow?.end : (uploadBatch?.dataEndTime || uploadBatch?.endTime || 0);
   const uploadBatchDate = uploadBatchDataTime ? new Date(uploadBatchDataTime).toISOString() : null;
 
   const payload = {
@@ -296,10 +310,10 @@ const buildDashboardAnalyticsPayloadFresh = async () => {
       totalTransactions,
       previousTotalTransactions,
       latestUploadCount: totalTransactions,
-      latestTime: useUploadBatch ? uploadBatchDataTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : dataViz.latestDate),
-      latestDataTime: useUploadBatch ? uploadBatchDataTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : dataViz.latestDate),
-      currentWindow: useUploadBatch ? { key: toDateKey(uploadBatchDataTime), date: uploadBatchDate, label: formatUtcDateLabel(uploadBatchDataTime), total: totalTransactions, source: 'latest-upload' } : (dataViz.latestKey ? { key: dataViz.latestKey, date: dataViz.latestDate, total: totalTransactions } : null),
-      previousWindow: useUploadBatch && dataViz.latestKey ? { key: dataViz.latestKey, date: dataViz.latestDate, total: previousTotalTransactions, source: 'summary.xlsx' } : (dataViz.previousKey ? { key: dataViz.previousKey, date: dataViz.previousDate, total: previousTotalTransactions } : null),
+      latestTime: useIisAnalytics ? uploadBatchDataTime : (useUploadBatch ? uploadBatchDataTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : dataViz.latestDate)),
+      latestDataTime: useIisAnalytics ? uploadBatchDataTime : (useUploadBatch ? uploadBatchDataTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : dataViz.latestDate)),
+      currentWindow: useIisAnalytics ? activeWindow : (useUploadBatch ? { key: toDateKey(uploadBatchDataTime), date: uploadBatchDate, label: formatUtcDateLabel(uploadBatchDataTime), total: totalTransactions, source: 'latest-upload' } : (dataViz.latestKey ? { key: dataViz.latestKey, date: dataViz.latestDate, total: totalTransactions } : null)),
+      previousWindow: useIisAnalytics ? previousWindow : (useUploadBatch && dataViz.latestKey ? { key: dataViz.latestKey, date: dataViz.latestDate, total: previousTotalTransactions, source: 'summary.xlsx' } : (dataViz.previousKey ? { key: dataViz.previousKey, date: dataViz.previousDate, total: previousTotalTransactions } : null)),
       latestUploadBatch: useUploadBatch ? uploadBatch : null,
       trend,
       unitTrend,
@@ -307,16 +321,18 @@ const buildDashboardAnalyticsPayloadFresh = async () => {
       transactionTypes,
     }
   };
-  updateDashboardSetupStatus({
-    running: false,
-    process: 'Admin dashboard setup complete',
-    step: 'ready',
-    endedAt: Date.now(),
-  });
+  if (trackSetup) {
+    updateDashboardSetupStatus({
+      running: false,
+      process: 'Admin dashboard setup complete',
+      step: 'ready',
+      endedAt: Date.now(),
+    });
+  }
   return payload;
 };
 
-const buildDashboardAnalyticsPayload = async () => {
+const buildDashboardAnalyticsPayload = async ({ trackSetup = true } = {}) => {
   const dataCacheVersion = getIisDataCacheVersion();
   if (
     dashboardPayloadCache
@@ -325,27 +341,33 @@ const buildDashboardAnalyticsPayload = async () => {
   ) {
     return dashboardPayloadCache.value;
   }
-  if (!dashboardPayloadRequest) {
-    dashboardPayloadRequest = buildDashboardAnalyticsPayloadFresh()
+  const request = trackSetup ? dashboardPayloadRequest : publicDashboardPayloadRequest;
+  if (!request) {
+    const nextRequest = buildDashboardAnalyticsPayloadFresh({ trackSetup })
       .then((value) => {
         dashboardPayloadCache = { value, createdAt: Date.now(), dataCacheVersion: getIisDataCacheVersion() };
         return value;
       })
       .catch((error) => {
-        updateDashboardSetupStatus({
-          running: false,
-          process: 'Admin dashboard setup failed',
-          step: 'error',
-          endedAt: Date.now(),
-          error: error?.message || 'Unable to build dashboard data.',
-        });
+        if (trackSetup) {
+          updateDashboardSetupStatus({
+            running: false,
+            process: 'Admin dashboard setup failed',
+            step: 'error',
+            endedAt: Date.now(),
+            error: error?.message || 'Unable to build dashboard data.',
+          });
+        }
         throw error;
       })
       .finally(() => {
-        dashboardPayloadRequest = null;
+        if (trackSetup) dashboardPayloadRequest = null;
+        else publicDashboardPayloadRequest = null;
       });
+    if (trackSetup) dashboardPayloadRequest = nextRequest;
+    else publicDashboardPayloadRequest = nextRequest;
   }
-  return dashboardPayloadRequest;
+  return trackSetup ? dashboardPayloadRequest : publicDashboardPayloadRequest;
 };
 
 const sanitizeLogMeta = (meta = {}) => Object.fromEntries(
@@ -364,7 +386,7 @@ const publicLogMeta = (req, extra = {}) => ({
 
 export const getPublicDashboardData = async (req, res, next) => {
   try {
-    const payload = await buildDashboardAnalyticsPayload();
+    const payload = await buildDashboardAnalyticsPayload({ trackSetup: false });
     logActivity({
       action: 'dashboard.public.visit',
       actor: 'public',

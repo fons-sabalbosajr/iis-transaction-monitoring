@@ -1,6 +1,7 @@
 import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import IISMonitoringSummary from '../models/IISMonitoringSummary.js';
+import { getMonitoringSourceConfig, MONITORING_SOURCE_MODES } from './monitoringSourceService.js';
 import { loadDataVizMonitoringRows } from '../utils/excelHistoryUtils.js';
 import {
   buildIisTransactionAnalytics,
@@ -9,6 +10,7 @@ import {
   normalizePersonKey,
   parseIisDateTime,
   selectLatestUploadBatch,
+  toDateKey,
 } from '../utils/iisTransactionAnalytics.js';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -261,7 +263,7 @@ const buildReceiverGroups = (transactions, personnel) => {
     .sort((left, right) => right.latestTime - left.latestTime);
 };
 
-export const getCachedIisAnalytics = async () => {
+export const getCachedIisAnalytics = async ({ allowStale = true, waitForFresh = true } = {}) => {
   if (isFresh(analyticsCache)) return analyticsCache.value;
   const refresh = () => getBaseData({ allowStale: false }).then(({ transactions, personnel }) => {
     updateDataSetupStatus({
@@ -286,9 +288,13 @@ export const getCachedIisAnalytics = async () => {
     analyticsRequest = null;
   });
   if (!analyticsRequest) analyticsRequest = refresh();
-  if (analyticsCache) {
+  if (allowStale && analyticsCache) {
     analyticsRequest.catch(() => {});
     return analyticsCache.value;
+  }
+  if (!waitForFresh) {
+    analyticsRequest.catch(() => {});
+    return null;
   }
   return analyticsRequest;
 };
@@ -424,11 +430,98 @@ export const getCachedEmployeeTransactionProfile = async ({ employeeId = '', emp
   return value;
 };
 
+const rowSummaryKey = (row = {}) => row.summaryKey || normalizePersonKey(row.employeeName || row.receiverName);
+
+const mergeMonitoringRows = (baseRows = [], liveRows = []) => {
+  const rowMap = new Map();
+  const addRows = (rows, source) => {
+    rows.forEach((row) => {
+      const key = rowSummaryKey(row);
+      if (!key) return;
+      if (!rowMap.has(key)) {
+        rowMap.set(key, {
+          summaryKey: key,
+          embId: '',
+          employeeName: row.employeeName || row.receiverName || 'Unassigned Receiver',
+          employeeType: '',
+          division: 'Unassigned',
+          section: 'Unassigned',
+          status: '',
+          matchedPersonnel: false,
+          pendingHistory: [],
+          averageDaysFromLastActed: 0,
+          source,
+        });
+      }
+      const target = rowMap.get(key);
+      target.embId ||= row.embId || '';
+      target.employeeName = target.employeeName || row.employeeName || row.receiverName || 'Unassigned Receiver';
+      target.employeeType ||= row.employeeType || '';
+      target.division = target.division && target.division !== 'Unassigned' ? target.division : row.division || target.division;
+      target.section = target.section && target.section !== 'Unassigned' ? target.section : row.section || target.section;
+      target.status ||= row.status || '';
+      target.matchedPersonnel = Boolean(target.matchedPersonnel || row.matchedPersonnel);
+      if (source === 'iis-data' || !target.averageDaysFromLastActed) {
+        target.averageDaysFromLastActed = Number(row.averageDaysFromLastActed || target.averageDaysFromLastActed || 0);
+      }
+      target.pendingHistory.push(...(Array.isArray(row.pendingHistory) ? row.pendingHistory : []));
+      if (!String(target.source || '').split('+').includes(source)) {
+        target.source = target.source ? `${target.source}+${source}` : source;
+      }
+    });
+  };
+
+  addRows(baseRows, 'summary');
+  addRows(liveRows, 'iis-data');
+
+  return [...rowMap.values()].map((row) => {
+    const historyByDate = new Map();
+    row.pendingHistory.forEach((entry) => {
+      if (!entry?.date) return;
+      const time = new Date(entry.date).getTime();
+      if (!time || Number.isNaN(time)) return;
+      const key = toDateKey(time);
+      const count = entry.count === null || entry.count === undefined ? null : Number(entry.count || 0);
+      const current = historyByDate.get(key);
+      if (current && count !== null && Number(current.count || 0) >= count) return;
+      historyByDate.set(key, {
+        date: new Date(time).toISOString(),
+        label: entry.label || new Date(time).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC' }),
+        count,
+      });
+    });
+    const pendingHistory = [...historyByDate.values()].sort((left, right) => new Date(left.date) - new Date(right.date));
+    const countedHistory = pendingHistory.filter((entry) => entry.count !== null && entry.count !== undefined);
+    const latest = countedHistory[countedHistory.length - 1] || null;
+    const previous = countedHistory[countedHistory.length - 2] || null;
+    return {
+      ...row,
+      pendingHistory,
+      latestPendingDate: latest?.date || null,
+      latestPendingLabel: latest?.label || '',
+      latestPendingCount: latest?.count ?? 0,
+      previousPendingCount: previous?.count ?? 0,
+    };
+  }).sort((left, right) => right.latestPendingCount - left.latestPendingCount || left.employeeName.localeCompare(right.employeeName));
+};
+
 const buildTransactionMonitoringSummary = async () => {
+  const sourceConfig = await getMonitoringSourceConfig();
   const storedRows = await getCachedMonitoringSummaries();
-  if (storedRows.length) return { data: storedRows, source: 'monitoring-summary' };
-  const dataViz = await loadDataVizMonitoringRows();
-  if (dataViz.rows?.length) return { data: dataViz.rows, source: 'summary.xlsx' };
+  const dataViz = storedRows.length ? null : await loadDataVizMonitoringRows();
+  const baseRows = storedRows.length ? storedRows : (dataViz.rows || []);
+  const baseSource = storedRows.length ? 'monitoring-summary' : (dataViz.rows?.length ? 'summary.xlsx' : 'empty');
+  const analytics = await getCachedIisAnalytics().catch(() => null);
+  const liveRows = Array.isArray(analytics?.monitoringRows) ? analytics.monitoringRows : [];
+
+  if (sourceConfig.mode === MONITORING_SOURCE_MODES.IIS && liveRows.length) {
+    return { data: liveRows, source: 'iis-data', latestWindow: analytics.currentWindow };
+  }
+  if (baseRows.length && liveRows.length) {
+    return { data: mergeMonitoringRows(baseRows, liveRows), source: `${baseSource}+iis-data`, latestWindow: analytics.currentWindow };
+  }
+  if (baseRows.length) return { data: baseRows, source: baseSource };
+  if (liveRows.length) return { data: liveRows, source: 'iis-data', latestWindow: analytics.currentWindow };
   return { data: [], source: 'empty' };
 };
 

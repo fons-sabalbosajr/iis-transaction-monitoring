@@ -110,16 +110,29 @@ const personnelIdentityValues = (employee = {}) => [
   readFirst(employee.hrpmsData, ['name', 'fullName', 'full_name', 'employeeName', 'employee_name']),
 ].filter(Boolean);
 
-export const buildPersonnelIndex = (personnel = []) => personnel.map((employee) => {
-  const identityValues = personnelIdentityValues(employee);
-  const normalizedName = normalizePersonKey(employee.name);
-  return {
-    employee,
-    identityKeys: identityValues.map(normalizeIdentity).filter(Boolean),
-    normalizedNames: identityValues.map(normalizePersonKey).filter(Boolean),
-    tokens: normalizedName.split(' ').filter((token) => token.length > 1),
-  };
-});
+export const buildPersonnelIndex = (personnel = []) => {
+  const index = personnel.map((employee) => {
+    const identityValues = personnelIdentityValues(employee);
+    const normalizedName = normalizePersonKey(employee.name);
+    return {
+      employee,
+      identityKeys: identityValues.map(normalizeIdentity).filter(Boolean),
+      normalizedNames: identityValues.map(normalizePersonKey).filter(Boolean),
+      tokens: normalizedName.split(' ').filter((token) => token.length > 1),
+    };
+  });
+  index.identityMap = new Map();
+  index.nameMap = new Map();
+  index.forEach((entry) => {
+    entry.identityKeys.forEach((key) => {
+      if (key && !index.identityMap.has(key)) index.identityMap.set(key, entry.employee);
+    });
+    entry.normalizedNames.forEach((name) => {
+      if (name && !index.nameMap.has(name)) index.nameMap.set(name, entry.employee);
+    });
+  });
+  return index;
+};
 
 export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
   const rowIdentityKeys = [
@@ -129,12 +142,23 @@ export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
     name,
   ].map(normalizeIdentity).filter(Boolean);
 
+  const identityMap = personnelIndex.identityMap;
+  if (identityMap) {
+    for (const key of rowIdentityKeys) {
+      const employee = identityMap.get(key);
+      if (employee) return employee;
+    }
+  }
+
   const identityMatch = personnelIndex.find((entry) =>
     rowIdentityKeys.some((key) => entry.identityKeys.includes(key))
   );
   if (identityMatch) return identityMatch.employee;
 
   const normalizedName = normalizePersonKey(name || embeddedEmployee?.name);
+  const nameMatch = personnelIndex.nameMap?.get(normalizedName);
+  if (nameMatch) return nameMatch;
+
   const exactNameMatch = personnelIndex.find((entry) => entry.normalizedNames.includes(normalizedName));
   if (exactNameMatch) return exactNameMatch.employee;
 
@@ -188,6 +212,48 @@ const normalizeWeeklySnapshotTime = (time) => {
   const day = date.getUTCDay();
   if (day === 5) return time - MS_PER_DAY;
   return time;
+};
+
+const utcDateStart = (time) => {
+  const date = new Date(time);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+};
+
+const weeklyDataWindowEnd = (time) => {
+  if (!time) return 0;
+  const start = utcDateStart(time);
+  const day = new Date(start).getUTCDay();
+  const daysUntilThursday = (4 - day + 7) % 7;
+  return addUtcDays(start, daysUntilThursday);
+};
+
+const buildDataDateWindows = (preparedRows = []) => {
+  const windowMap = new Map();
+  preparedRows.forEach((prepared) => {
+    const end = weeklyDataWindowEnd(prepared.dataTime);
+    if (!end) return;
+    const key = toDateKey(end);
+    if (EXCLUDED_WEEK_END_KEYS.has(key)) return;
+    if (!windowMap.has(key)) {
+      windowMap.set(key, {
+        key,
+        end,
+        start: addUtcDays(end, -6),
+        date: new Date(end).toISOString(),
+        label: formatUtcDateLabel(end),
+        total: 0,
+        rows: [],
+        preparedRows: [],
+        source: 'iis-data-window',
+      });
+    }
+    const window = windowMap.get(key);
+    window.total += 1;
+    window.rows.push(prepared.transaction);
+    window.preparedRows.push(prepared);
+  });
+
+  return [...windowMap.values()].sort((left, right) => left.end - right.end);
 };
 
 export const selectLatestUploadBatch = (transactions = [], maxGapMs = UPLOAD_WAVE_MAX_GAP_MS) => {
@@ -442,6 +508,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   });
 
   const weeklyWindows = buildWeeklyWindows(latestDataTime, earliestDataTime);
+  const dataDateWindows = buildDataDateWindows(allPreparedRows);
   const uploadWindows = uploadBatches
     .filter((batch) => batch.count > 0)
     .map((batch) => {
@@ -488,9 +555,11 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     });
   }
 
-  const includedWeeklyWindows = uploadWindows.length
-    ? uploadWindows
-    : weeklyWindows.filter((window) => window.total > 0 || window.end === latestDataTime);
+  const includedWeeklyWindows = dataDateWindows.length
+    ? dataDateWindows
+    : uploadWindows.length
+      ? uploadWindows
+      : weeklyWindows.filter((window) => window.total > 0 || window.end === latestDataTime);
   const currentWindow = includedWeeklyWindows[includedWeeklyWindows.length - 1] || (latestDataTime ? {
     key: toDateKey(latestDataTime),
     end: latestDataTime,
@@ -516,8 +585,8 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     return receiver;
   };
 
-  if (uploadWindows.length) {
-    uploadWindows.forEach((window) => {
+  if (includedWeeklyWindows.some((window) => Array.isArray(window.rows))) {
+    includedWeeklyWindows.forEach((window) => {
       const batchReceiverStats = new Map();
       window.rows.forEach((transaction) => {
         const profile = getReceiverProfile(transaction);

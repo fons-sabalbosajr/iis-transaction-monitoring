@@ -1876,6 +1876,8 @@ const SETUP_SLIDES = [
 function DashboardLoadingPanel({ activeStep, progress, publicMode, error, onRetry, onLogout, setupStatus, elapsedMs }) {
   const currentStep = DASHBOARD_LOAD_STEPS[Math.min(activeStep, DASHBOARD_LOAD_STEPS.length - 1)];
   const [slideIndex, setSlideIndex] = useState(0);
+  const startupLabel = publicMode ? "Public dashboard" : "Admin dashboard startup";
+  const startupTitle = publicMode ? "Loading Public IIS Dashboard" : "Preparing IIS Transaction Dashboard";
   const expectedTotal = toNumber(setupStatus?.expectedTransactions) + toNumber(setupStatus?.expectedPersonnel);
   const loadedTotal = toNumber(setupStatus?.loadedTransactions) + toNumber(setupStatus?.loadedPersonnel);
   const dataCountLabel = expectedTotal > 0
@@ -1902,9 +1904,9 @@ function DashboardLoadingPanel({ activeStep, progress, publicMode, error, onRetr
         <div className="dashboard-loading-header">
           <div>
             <Text className="dashboard-title-eyebrow">
-              {publicMode ? "Public dashboard startup" : "Admin dashboard startup"}
+              {startupLabel}
             </Text>
-            <h1>Preparing IIS Transaction Dashboard</h1>
+            <h1>{startupTitle}</h1>
             <Text type="secondary">{setupStatus?.process || currentStep.detail}</Text>
           </div>
           <Progress

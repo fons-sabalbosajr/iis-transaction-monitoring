@@ -225,8 +225,8 @@ export default function ResignedEmployeesTable({ rows = [], loading = false, onV
         pagination={{
           pageSize: 20,
           showSizeChanger: true,
-          pageSizeOptions: ['20', '50', '100'],
-          showTotal: (total) => `${total} resigned employee${total === 1 ? '' : 's'}`
+          pageSizeOptions: ['10', '20', '50', '100', '200'],
+          showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} resigned employee${total === 1 ? '' : 's'}`
         }}
       />
     </Card>

@@ -4,7 +4,7 @@ import { logActivity } from '../models/Log.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
 import { getCachedEmployeeTransactionProfile, getCachedIisAnalytics, getCachedReceiverGroups, getCachedTransactionMonitoringSummary, invalidateIisDataCache } from '../services/iisDataCacheService.js';
 import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
-import { buildPersonnelIndex, findPersonnelMatch, formatUtcDateLabel, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
+import { buildPersonnelIndex, findPersonnelMatch, formatUtcDateLabel, normalizePersonKey, parseIisDateTime, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
 
 const MAX_IMPORT_ROWS = 15000;
 const TRANSACTION_LIST_FIELDS = [
@@ -149,14 +149,14 @@ const getLatestUploadFilter = async () => {
   if (latestUploadFilterCache && Date.now() - latestUploadFilterCache.createdAt < LATEST_UPLOAD_FILTER_TTL_MS) {
     return latestUploadFilterCache.value;
   }
-  const uploadRows = await IISTransaction.find({ uploadedAt: { $exists: true, $ne: null } })
+  const latest = await IISTransaction.findOne({ uploadedAt: { $exists: true, $ne: null } })
     .select('uploadedAt')
     .sort({ uploadedAt: -1 })
     .lean()
-    .maxTimeMS(10000);
-  const batch = selectLatestUploadBatch(uploadRows);
-  const value = batch?.endTime
-    ? { uploadedAt: { $gte: new Date(batch.startTime), $lte: new Date(batch.endTime) } }
+    .maxTimeMS(5000);
+  const endTime = latest?.uploadedAt ? new Date(latest.uploadedAt).getTime() : 0;
+  const value = endTime
+    ? { uploadedAt: { $gte: new Date(endTime - (2 * 60 * 60 * 1000)), $lte: new Date(endTime) } }
     : null;
   latestUploadFilterCache = { value, createdAt: Date.now() };
   return value;
@@ -427,6 +427,8 @@ export const updateMonitoringSource = async (req, res, next) => {
       return res.status(400).json({ message: 'mode must be either "excel" or "iis".' });
     }
     const config = await saveMonitoringSourceConfig({ mode, updatedBy: req.user?.email || req.user?.name || 'system' });
+    invalidateIisDataCache();
+    invalidateTransactionControllerCaches();
     logTransactionActivity(req, 'iis_transactions.source_update', `Changed IIS monitoring source to ${mode}.`, { mode });
     return res.json(config);
   } catch (error) {

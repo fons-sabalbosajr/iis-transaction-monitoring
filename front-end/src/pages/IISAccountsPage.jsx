@@ -447,7 +447,12 @@ function ServerImportDrawer({ open, rows, onClose, onConfirm }) {
             rowKey="key"
             size="small"
             scroll={{ x: 600 }}
-            pagination={{ pageSize: 8 }}
+            pagination={{
+              pageSize: 8,
+              showSizeChanger: true,
+              pageSizeOptions: ["8", "15", "30", "50"],
+              showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} server${total === 1 ? "" : "s"}`,
+            }}
           />
         </>
       )}
@@ -642,7 +647,12 @@ function PersonnelImportDrawer({ open, rows, onClose, onConfirm, loading }) {
             columns={cols}
             rowKey={(_, i) => i}
             size="small"
-            pagination={{ pageSize: 10 }}
+            pagination={{
+              pageSize: 10,
+              showSizeChanger: true,
+              pageSizeOptions: ["10", "20", "50", "100"],
+              showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} personnel`,
+            }}
           />
         </>
       )}
@@ -1164,7 +1174,8 @@ function ServersTab() {
               pagination={{
                 pageSize: 10,
                 showSizeChanger: true,
-                showTotal: (t) => `${t} server${t !== 1 ? "s" : ""}`,
+                pageSizeOptions: ["10", "20", "50", "100"],
+                showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} server${total !== 1 ? "s" : ""}`,
               }}
               components={{
                 body: {
@@ -1684,8 +1695,8 @@ function PersonnelTab() {
                       current: personnelPagination.current,
                       pageSize: personnelPagination.pageSize,
                       showSizeChanger: true,
-                      pageSizeOptions: ["20", "50", "100", "200"],
-                      showTotal: (t) => `${t} employees`,
+                      pageSizeOptions: ["10", "20", "50", "100", "200"],
+                      showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} employees`,
                       onChange: (current, pageSize) =>
                         setPersonnelPagination({ current, pageSize }),
                       onShowSizeChange: (_current, pageSize) =>

@@ -418,9 +418,9 @@ export default function TransactionUploadModal({ open, onClose }) {
         pagination={{
           pageSize: 20,
           showSizeChanger: true,
-          pageSizeOptions: [10, 20, 50, 100],
+          pageSizeOptions: ['10', '20', '50', '100', '200'],
           size: 'small',
-          showTotal: (total) => `${total} row${total === 1 ? '' : 's'}`
+          showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} row${total === 1 ? '' : 's'}`
         }}
         locale={{ emptyText: 'Choose a workbook on the Setup tab to preview rows.' }}
       />

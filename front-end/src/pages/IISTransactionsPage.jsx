@@ -257,8 +257,8 @@ function ThreadChatFeed({ threads, resetKey }) {
         pageSize={pagination.pageSize}
         total={threads.length}
         showSizeChanger
-        pageSizeOptions={['8', '16', '32']}
-        showTotal={(total) => `${total} thread${total === 1 ? '' : 's'}`}
+        pageSizeOptions={['8', '16', '32', '50']}
+        showTotal={(total, range) => `${range[0]}-${range[1]} of ${total} thread${total === 1 ? '' : 's'}`}
         onChange={(current, pageSize) => setPagination({ current, pageSize })}
       />
     </Flex>
@@ -347,7 +347,12 @@ function ReceiverThreadModal({ group, open, onClose }) {
           dataSource={filteredRecords}
           columns={recordColumns}
           scroll={{ x: 860, y: 360 }}
-          pagination={{ pageSize: 8, showSizeChanger: true, pageSizeOptions: ['8', '16', '32'] }}
+          pagination={{
+            pageSize: 8,
+            showSizeChanger: true,
+            pageSizeOptions: ['8', '16', '32', '50'],
+            showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} message${total === 1 ? '' : 's'}`,
+          }}
         />
       )
     }
