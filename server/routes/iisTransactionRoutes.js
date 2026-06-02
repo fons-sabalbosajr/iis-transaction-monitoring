@@ -4,7 +4,6 @@ import {
  createRawTransaction,
  deleteRawTransaction,
  getMonitoringSource,
- getEmployeeTransactionProfile,
  getRawTransactions,
  getReceiverGroups,
  getTransactionMonitoringSummary,
@@ -49,7 +48,6 @@ router.get('/source-config', getMonitoringSource);
 router.put('/source-config', requireTransactionAccess('delete'), updateMonitoringSource);
 router.get('/monitoring-summary', getTransactionMonitoringSummary);
 router.get('/receiver-groups', getReceiverGroups);
-router.get('/employee-profile', blockGuestRawTransactions, getEmployeeTransactionProfile);
 router.get('/raw', blockGuestRawTransactions, requireTransactionAccess('view'), getRawTransactions);
 router.post('/raw', requireTransactionAccess('edit'), createRawTransaction);
 router.patch('/raw/:id', requireTransactionAccess('edit'), updateRawTransaction);

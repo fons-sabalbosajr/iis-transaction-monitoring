@@ -2,9 +2,9 @@ import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import { logActivity } from '../models/Log.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
-import { getCachedEmployeeTransactionProfile, getCachedIisAnalytics, getCachedReceiverGroups, getCachedTransactionMonitoringSummary, invalidateIisDataCache } from '../services/iisDataCacheService.js';
+import { getCachedIisAnalytics, getCachedReceiverGroups, invalidateIisDataCache } from '../services/iisDataCacheService.js';
 import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
-import { buildPersonnelIndex, findPersonnelMatch, formatUtcDateLabel, normalizePersonKey, parseIisDateTime, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
+import { mergeMonitoringRowsWithUploadBatch, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
 
 const MAX_IMPORT_ROWS = 15000;
 const TRANSACTION_LIST_FIELDS = [
@@ -18,10 +18,6 @@ const parseRegex = (value) => new RegExp(String(value).replace(/[.*+?^${}()|[\]\
 const getRowKey = (row) => String(row?.transactionKey || row?.id || '').trim();
 
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
-const normalizeLooseText = (value = '') => cleanText(value).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-const looseNameTokens = (value = '') => normalizeLooseText(value).split(' ').filter((token) => token.length >= 2);
-const LATEST_UPLOAD_FILTER_TTL_MS = 5 * 60 * 1000;
-let latestUploadFilterCache = null;
 const EDITABLE_TRANSACTION_FIELDS = [
   'transactionNo', 'companyEmbId', 'companyName', 'subject', 'type', 'status',
   'senderName', 'receiverName', 'dateStarted', 'workingDays', 'dateLastActed',
@@ -146,24 +142,14 @@ const buildWorkbookReceiverGroups = (rows = []) => rows
   .sort((left, right) => right.rowCount - left.rowCount || left.receiverName.localeCompare(right.receiverName));
 
 const getLatestUploadFilter = async () => {
-  if (latestUploadFilterCache && Date.now() - latestUploadFilterCache.createdAt < LATEST_UPLOAD_FILTER_TTL_MS) {
-    return latestUploadFilterCache.value;
-  }
-  const latest = await IISTransaction.findOne({ uploadedAt: { $exists: true, $ne: null } })
+  const uploadRows = await IISTransaction.find({ uploadedAt: { $exists: true, $ne: null } })
     .select('uploadedAt')
     .sort({ uploadedAt: -1 })
     .lean()
-    .maxTimeMS(5000);
-  const endTime = latest?.uploadedAt ? new Date(latest.uploadedAt).getTime() : 0;
-  const value = endTime
-    ? { uploadedAt: { $gte: new Date(endTime - (2 * 60 * 60 * 1000)), $lte: new Date(endTime) } }
-    : null;
-  latestUploadFilterCache = { value, createdAt: Date.now() };
-  return value;
-};
-
-const invalidateTransactionControllerCaches = () => {
-  latestUploadFilterCache = null;
+    .maxTimeMS(20000);
+  const batch = selectLatestUploadBatch(uploadRows);
+  if (!batch?.endTime) return null;
+  return { uploadedAt: { $gte: new Date(batch.startTime), $lte: new Date(batch.endTime) } };
 };
 
 const logTransactionActivity = (req, action, details, meta = {}, level = 'info') => logActivity({
@@ -197,14 +183,6 @@ export const getTransactions = async (req, res, next) => {
     if (req.query.type) filter.type = { $in: String(req.query.type).split(',').filter(Boolean) };
     if (req.query.status) filter.status = { $in: String(req.query.status).split(',').filter(Boolean) };
     if (req.query.receiverNames) filter.receiverName = { $in: String(req.query.receiverNames).split(',').map((item) => item.trim()).filter(Boolean) };
-    if (req.query.receiverNameLoose) {
-      const looseClauses = String(req.query.receiverNameLoose)
-        .split(',')
-        .map((name) => looseNameTokens(name))
-        .filter((tokens) => tokens.length)
-        .map((tokens) => ({ $and: tokens.map((token) => ({ receiverName: parseRegex(token) })) }));
-      if (looseClauses.length) filter.$or = [...(filter.$or || []), ...looseClauses];
-    }
     if (req.query.receiver) filter.receiverName = parseRegex(req.query.receiver);
     if (req.query.sender) filter.senderName = parseRegex(req.query.sender);
     if (req.query.includeAll !== 'true') {
@@ -239,20 +217,6 @@ export const getReceiverGroups = async (_req, res, next) => {
   }
 };
 
-export const getEmployeeTransactionProfile = async (req, res, next) => {
-  try {
-    const employeeId = cleanText(req.query.employeeId);
-    const employeeName = cleanText(req.query.employeeName);
-    if (!employeeId && !employeeName) {
-      return res.status(400).json({ message: 'employeeId or employeeName is required.' });
-    }
-    const data = await getCachedEmployeeTransactionProfile({ employeeId, employeeName });
-    return res.json({ data });
-  } catch (error) {
-    return next(error);
-  }
-};
-
 export const matchReceiverToPersonnel = async (req, res, next) => {
   try {
     const receiverNames = Array.isArray(req.body?.receiverNames)
@@ -272,7 +236,6 @@ export const matchReceiverToPersonnel = async (req, res, next) => {
       { $set: { receiverEmployee } },
     );
     invalidateIisDataCache();
-    invalidateTransactionControllerCaches();
     logTransactionActivity(req, 'iis_transactions.receiver_match', `Matched ${receiverNames.length} receiver name${receiverNames.length === 1 ? '' : 's'} to ${receiverEmployee.name}.`, {
       receiverNames,
       employeeId,
@@ -360,7 +323,6 @@ export const createRawTransaction = async (req, res, next) => {
       uploadedAt: req.body?.uploadedAt ? new Date(req.body.uploadedAt) : new Date(),
     });
     invalidateIisDataCache();
-    invalidateTransactionControllerCaches();
     logTransactionActivity(req, 'iis_transactions.raw_create', `Created raw IIS transaction ${row.transactionNo || transactionKey}.`, {
       transactionKey,
       transactionNo: row.transactionNo,
@@ -383,7 +345,6 @@ export const updateRawTransaction = async (req, res, next) => {
     ).lean();
     if (!row) return res.status(404).json({ message: 'Raw transaction was not found.' });
     invalidateIisDataCache();
-    invalidateTransactionControllerCaches();
     logTransactionActivity(req, 'iis_transactions.raw_update', `Updated raw IIS transaction ${row.transactionNo || row.transactionKey}.`, {
       transactionKey: row.transactionKey,
       transactionNo: row.transactionNo,
@@ -401,7 +362,6 @@ export const deleteRawTransaction = async (req, res, next) => {
     const result = await IISTransaction.deleteOne(idFilter(cleanText(req.params.id)));
     if (!result.deletedCount) return res.status(404).json({ message: 'Raw transaction was not found.' });
     invalidateIisDataCache();
-    invalidateTransactionControllerCaches();
     logTransactionActivity(req, 'iis_transactions.raw_delete', 'Deleted a raw IIS transaction row.', {
       id: cleanText(req.params.id),
       deleted: result.deletedCount,
@@ -427,8 +387,6 @@ export const updateMonitoringSource = async (req, res, next) => {
       return res.status(400).json({ message: 'mode must be either "excel" or "iis".' });
     }
     const config = await saveMonitoringSourceConfig({ mode, updatedBy: req.user?.email || req.user?.name || 'system' });
-    invalidateIisDataCache();
-    invalidateTransactionControllerCaches();
     logTransactionActivity(req, 'iis_transactions.source_update', `Changed IIS monitoring source to ${mode}.`, { mode });
     return res.json(config);
   } catch (error) {
@@ -442,22 +400,13 @@ export const importTransactions = async (req, res, next) => {
     if (rows.length === 0) return res.status(400).json({ message: 'No transaction rows provided.' });
     if (rows.length > MAX_IMPORT_ROWS) return res.status(400).json({ message: `Import is limited to ${MAX_IMPORT_ROWS.toLocaleString()} rows per upload.` });
 
-    const personnelRows = await IISPersonnel.find({}).lean().maxTimeMS(10000);
-    const personnelIndex = buildPersonnelIndex(personnelRows);
     const validRows = [];
     const uploadKeys = new Set();
     rows.forEach((row) => {
       const key = getRowKey(row);
       if (!key || uploadKeys.has(key)) return;
       uploadKeys.add(key);
-      const matchedSender = row.senderEmployee ? null : findPersonnelMatch(row.senderName, null, personnelIndex);
-      const matchedReceiver = row.receiverEmployee ? null : findPersonnelMatch(row.receiverName, null, personnelIndex);
-      validRows.push({
-        ...row,
-        transactionKey: key,
-        senderEmployee: matchedSender ? compactEmployee(matchedSender) : row.senderEmployee,
-        receiverEmployee: matchedReceiver ? compactEmployee(matchedReceiver) : row.receiverEmployee,
-      });
+      validRows.push({ ...row, transactionKey: key });
     });
 
     let inserted = 0;
@@ -483,7 +432,6 @@ export const importTransactions = async (req, res, next) => {
 
     const total = await IISTransaction.countDocuments();
     invalidateIisDataCache();
-    invalidateTransactionControllerCaches();
     const uploadMeta = {
       uploadSessionId: cleanText(req.get('x-upload-session-id')),
       sourceFile: cleanText(req.get('x-upload-file-name')) || cleanText(validRows[0]?.sourceFile),
@@ -519,7 +467,6 @@ export const clearTransactions = async (req, res, next) => {
   try {
     const result = await IISTransaction.deleteMany({});
     invalidateIisDataCache();
-    invalidateTransactionControllerCaches();
     logTransactionActivity(req, 'iis_transactions.clear', `Cleared ${Number(result.deletedCount || 0).toLocaleString()} IIS transaction row${result.deletedCount === 1 ? '' : 's'}.`, {
       deleted: result.deletedCount || 0,
     }, 'warn');
@@ -529,80 +476,19 @@ export const clearTransactions = async (req, res, next) => {
   }
 };
 
-const uniqueSorted = (rows, field) =>
-  [...new Set(rows.map((row) => cleanText(row[field])).filter(Boolean))].sort((left, right) => left.localeCompare(right));
-
-const latestMonitoringDateColumns = (rows = []) => {
-  const dates = new Map();
-  rows.forEach((row) => {
-    (row.pendingHistory || []).forEach((entry) => {
-      if (!entry?.date) return;
-      const iso = new Date(entry.date).toISOString();
-      dates.set(iso, entry.label || formatUtcDateLabel(entry.date));
-    });
-  });
-  return [...dates.entries()]
-    .map(([date, label]) => ({ date, label }))
-    .sort((left, right) => new Date(left.date) - new Date(right.date));
-};
-
-const monitoringStats = (rows = []) => {
-  const totalPending = rows.reduce((sum, row) => sum + Number(row.latestPendingCount || 0), 0);
-  const avgRows = rows.filter((row) => Number(row.averageDaysFromLastActed || 0) > 0);
-  const avgDays = avgRows.length
-    ? avgRows.reduce((sum, row) => sum + Number(row.averageDaysFromLastActed || 0), 0) / avgRows.length
-    : 0;
-  return {
-    personnel: rows.length,
-    totalPending,
-    withPending: rows.filter((row) => Number(row.latestPendingCount || 0) > 0).length,
-    avgDays: Number(avgDays.toFixed(1)),
-  };
-};
-
-export const getTransactionMonitoringSummary = async (req, res, next) => {
+export const getTransactionMonitoringSummary = async (_req, res, next) => {
   try {
-    const summary = await getCachedTransactionMonitoringSummary();
-    const allRows = Array.isArray(summary.data) ? summary.data : [];
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.min(200, Math.max(1, parseInt(req.query.pageSize, 10) || allRows.length || 20));
-    const search = normalizePersonKey(req.query.search || '');
-    const employeeTypes = new Set(String(req.query.employeeType || '').split(',').map(cleanText).filter(Boolean));
-    const divisions = new Set(String(req.query.division || '').split(',').map(cleanText).filter(Boolean));
-    const sections = new Set(String(req.query.section || '').split(',').map(cleanText).filter(Boolean));
-
-    const filtered = allRows.filter((row) => {
-      if (search) {
-        const haystack = normalizePersonKey([
-          row.embId,
-          row.employeeName,
-          row.employeeType,
-          row.division,
-          row.section,
-        ].filter(Boolean).join(' '));
-        if (!haystack.includes(search)) return false;
-      }
-      if (employeeTypes.size && !employeeTypes.has(cleanText(row.employeeType))) return false;
-      if (divisions.size && !divisions.has(cleanText(row.division))) return false;
-      if (sections.size && !sections.has(cleanText(row.section))) return false;
-      return true;
-    });
-
-    const start = (page - 1) * pageSize;
-    return res.json({
-      ...summary,
-      data: filtered.slice(start, start + pageSize),
-      total: filtered.length,
-      page,
-      pageSize,
-      stats: monitoringStats(filtered),
-      filterOptions: {
-        types: uniqueSorted(allRows, 'employeeType'),
-        divisions: uniqueSorted(allRows, 'division'),
-        sections: uniqueSorted(allRows, 'section'),
-      },
-      dateColumns: latestMonitoringDateColumns(filtered),
-    });
+    const dataViz = await loadDataVizMonitoringRows();
+    const analytics = await getCachedIisAnalytics();
+    if (await latestUploadWins(analytics, dataViz)) {
+      return res.json({
+        data: mergeMonitoringRowsWithUploadBatch(dataViz.rows || [], analytics.monitoringRows || [], analytics.latestUploadBatch),
+        source: 'latest-upload',
+        latestUploadBatch: analytics.latestUploadBatch,
+      });
+    }
+    if (dataViz.rows?.length) return res.json({ data: dataViz.rows, source: 'summary.xlsx' });
+    return res.json({ data: analytics.monitoringRows });
   } catch (error) {
     return next(error);
   }

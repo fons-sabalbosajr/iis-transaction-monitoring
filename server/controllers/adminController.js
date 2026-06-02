@@ -192,20 +192,6 @@ export const getLogs = async (req, res, next) => {
   }
 };
 
-// GET /api/admin/log-notifications
-export const getLogNotifications = async (_req, res, next) => {
-  try {
-    const logs = await Log.find({})
-      .sort({ createdAt: -1 })
-      .limit(8)
-      .select('level action actor details ip createdAt')
-      .lean();
-    return res.json({ logs });
-  } catch (error) {
-    return next(error);
-  }
-};
-
 // POST /api/admin/logs
 export const createLog = async (req, res, next) => {
   try {

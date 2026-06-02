@@ -41,20 +41,9 @@ const iisTransactionSchema = new mongoose.Schema(
 );
 
 iisTransactionSchema.index({ receiverName: 1, dateLastActed: -1 });
-iisTransactionSchema.index({ receiverName: 1, uploadedAt: -1 });
-iisTransactionSchema.index({ dateLastActed: -1 });
-iisTransactionSchema.index({ dateStarted: -1 });
-iisTransactionSchema.index({ dateLastActed: -1, uploadedAt: -1 });
-iisTransactionSchema.index({ sourceFile: 1, uploadedAt: -1 });
-iisTransactionSchema.index({ 'receiverEmployee._id': 1, uploadedAt: -1 });
-iisTransactionSchema.index({ 'receiverEmployee.embId': 1, uploadedAt: -1 });
-iisTransactionSchema.index({ 'receiverEmployee.name': 1, uploadedAt: -1 });
 iisTransactionSchema.index({ senderName: 1, dateLastActed: -1 });
 iisTransactionSchema.index({ updatedAt: -1 });
 iisTransactionSchema.index({ uploadedAt: -1 });
 iisTransactionSchema.index({ uploadedAt: -1, updatedAt: -1 });
-iisTransactionSchema.index({ type: 1, status: 1, uploadedAt: -1 });
-iisTransactionSchema.index({ uploadedAt: -1, 'receiverEmployee.section': 1 });
-iisTransactionSchema.index({ uploadedAt: -1, type: 1, 'receiverEmployee.section': 1 });
 
 export default mongoose.model('IISTransaction', iisTransactionSchema);

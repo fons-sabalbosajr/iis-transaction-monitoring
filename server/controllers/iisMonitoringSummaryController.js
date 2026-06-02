@@ -1,5 +1,4 @@
 import IISMonitoringSummary from '../models/IISMonitoringSummary.js';
-import { getCachedMonitoringSummaries, invalidateIisDataCache } from '../services/iisDataCacheService.js';
 
 const MAX_SUMMARY_ROWS = 3000;
 
@@ -51,7 +50,7 @@ const toStoredSummary = (row, userEmail) => {
 
 export const getMonitoringSummaries = async (_req, res, next) => {
   try {
-    const rows = await getCachedMonitoringSummaries();
+    const rows = await IISMonitoringSummary.find().sort({ employeeName: 1 }).lean();
     return res.json({ data: rows });
   } catch (error) {
     return next(error);
@@ -81,7 +80,6 @@ export const importMonitoringSummaries = async (req, res, next) => {
       { ordered: false }
     );
 
-    invalidateIisDataCache();
     const savedRows = await IISMonitoringSummary.find({ summaryKey: { $in: validRows.map((row) => row.summaryKey) } }).sort({ employeeName: 1 }).lean();
     return res.status(201).json({ imported: validRows.length, data: savedRows });
   } catch (error) {
