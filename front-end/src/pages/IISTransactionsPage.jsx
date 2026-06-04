@@ -3,6 +3,7 @@ import {
   EyeOutlined,
   FileExcelOutlined,
   FilterOutlined,
+  UploadOutlined,
   MessageOutlined,
   ReloadOutlined,
   SearchOutlined,
@@ -41,6 +42,7 @@ import {
 import dayjs from 'dayjs';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import TransactionUploadModal from '../components/TransactionUploadModal.jsx';
 import { useAuth } from '../context/useAuth.js';
 import ResignedEmployeesTable from '../components/ResignedEmployeesTable.jsx';
 import { getApiMessage, personnelApi, transactionApi } from '../services/api.js';
@@ -473,6 +475,7 @@ export default function IISTransactionsPage() {
   const [matchOptionsLoading, setMatchOptionsLoading] = useState(false);
   const [matchingReceiver, setMatchingReceiver] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [exportOptions, setExportOptions] = useState({
     mode: 'summary',
     search: '',
@@ -489,7 +492,8 @@ export default function IISTransactionsPage() {
   const [txPagination, setTxPagination] = useState({ current: 1, pageSize: 8 });
 
   const canViewThreads = hasAccess(user, 'iis_transactions_details');
-  const canMatchReceivers = hasAccess(user, 'iis_transactions_upload', 'edit');
+  const canUploadTransactions = hasAccess(user, 'iis_transactions_upload', 'edit');
+  const canMatchReceivers = canUploadTransactions;
 
   const loadData = useCallback(async (event) => {
     const isUploadEvent = event?.type === 'embr3:iis-transactions-changed';
@@ -1328,6 +1332,11 @@ export default function IISTransactionsPage() {
         </div>
         <Space wrap>
           <Button icon={<ReloadOutlined />} onClick={() => { _txCache = null; _txGroupCache = null; secureSessionStorage.removeItem(TX_GROUP_CACHE_KEY); loadData(); }} loading={loading}>Reload</Button>
+          {canUploadTransactions && (
+            <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>
+              Upload IIS Data
+            </Button>
+          )}
           {activeTab === 'transactions' && (
             <Button icon={<DownloadOutlined />} disabled={receiverGroups.length === 0} onClick={openExportModal}>Export CSV</Button>
           )}
@@ -1475,6 +1484,7 @@ export default function IISTransactionsPage() {
           <ReceiverThreadModal group={selectedGroup} open={Boolean(selectedGroup)} onClose={() => setSelectedGroup(null)} />
         )}
       </AnimatePresence>
+      <TransactionUploadModal open={uploadOpen} onClose={() => setUploadOpen(false)} />
     </motion.div>
   );
 }

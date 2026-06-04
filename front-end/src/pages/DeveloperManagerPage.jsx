@@ -53,6 +53,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import Swal from "sweetalert2";
+import { useAuth } from "../context/useAuth.js";
 import { addAppNotification } from "../utils/appNotifications.js";
 import {
   adminApi,
@@ -832,6 +833,7 @@ function UsersTab() {
 }
 
 function AccountsListTab() {
+  const { user: currentUser, refreshUser } = useAuth();
   const [users, setUsers] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -911,6 +913,9 @@ function AccountsListTab() {
       setUsers((prev) =>
         prev.map((item) => (item._id === user._id ? data.user : item)),
       );
+      if (currentUser?._id === user._id || currentUser?.id === user._id) {
+        await refreshUser();
+      }
       setAccessTarget(null);
       Swal.fire(
         "Saved",
@@ -1090,6 +1095,7 @@ function AccountsListTab() {
         </Form>
       </Modal>
       <UserAccessModal
+        actor={currentUser}
         user={accessTarget}
         open={Boolean(accessTarget)}
         onClose={() => setAccessTarget(null)}
@@ -1361,12 +1367,14 @@ function HrpmsConfigTab() {
   );
 }
 
-function UserAccessModal({ user, open, onClose, onSave }) {
+function UserAccessModal({ actor, user, open, onClose, onSave }) {
   const [policy, setPolicy] = useState({});
   const [savingAccess, setSavingAccess] = useState(false);
 
   const LEVEL_RANK = { hidden: 0, view: 1, edit: 2, delete: 3 };
   const RANK_LEVEL = ["hidden", "view", "edit", "delete"];
+  const canEditTargetPolicy =
+    Boolean(actor) && ["admin", "developer"].includes(actor.role);
 
   useEffect(() => {
     if (user) setPolicy(getEffectiveAccessPolicy(user));
@@ -1382,7 +1390,7 @@ function UserAccessModal({ user, open, onClose, onSave }) {
   };
 
   const handleLevelClick = (featureKey, level) => {
-    if (user?.role === "admin") return;
+    if (!canEditTargetPolicy) return;
     const current = normalizeAccessLevel(policy[featureKey]);
     if (level === "hidden") {
       setPolicy((prev) => ({ ...prev, [featureKey]: "hidden" }));
@@ -1430,9 +1438,9 @@ function UserAccessModal({ user, open, onClose, onSave }) {
         showIcon
         style={{ marginBottom: 14, fontSize: 12 }}
         title={
-          user?.role === "admin"
-            ? "Administrator accounts always keep full access."
-            : "Select access levels per feature. Hidden hides the feature entirely; other levels are cumulative."
+          canEditTargetPolicy
+            ? "Select access levels per feature. Hidden hides the feature entirely; other levels are cumulative."
+            : "You do not have permission to edit this account's access."
         }
       />
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1491,7 +1499,7 @@ function UserAccessModal({ user, open, onClose, onSave }) {
                   >
                     <Checkbox
                       checked={isChecked(feature.key, lv.value)}
-                      disabled={user?.role === "admin"}
+                      disabled={!canEditTargetPolicy}
                       onChange={() => handleLevelClick(feature.key, lv.value)}
                     />
                   </div>

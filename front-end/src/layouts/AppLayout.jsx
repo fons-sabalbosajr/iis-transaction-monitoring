@@ -15,6 +15,7 @@ import {
   SettingOutlined,
   SunOutlined,
   TeamOutlined,
+  UploadOutlined,
   UserOutlined,
   UserSwitchOutlined,
   WarningOutlined
@@ -25,6 +26,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import BrandLogo from '../components/BrandLogo.jsx';
 import ProfileModal from '../components/ProfileModal.jsx';
+import TransactionUploadModal from '../components/TransactionUploadModal.jsx';
 import { useAuth } from '../context/useAuth.js';
 import { useTheme } from '../context/ThemeContext.jsx';
 import { adminApi, dashboardApi, personnelApi, transactionApi } from '../services/api.js';
@@ -78,6 +80,7 @@ const monthLabel = (monthKey) => new Date(`${monthKey}-01T00:00:00Z`)
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [employeeProfileOpen, setEmployeeProfileOpen] = useState(false);
   const [employeeProfile, setEmployeeProfile] = useState(null);
   const [employeeSearch, setEmployeeSearch] = useState('');
@@ -285,6 +288,13 @@ export default function AppLayout() {
     return path;
   }, [location.pathname]);
 
+  const selectedMenuKeys = useMemo(() => {
+    if (selectedKey === '/iis-transactions') {
+      return ['/iis-transactions', '/iis-transactions-shortcut'];
+    }
+    return [selectedKey];
+  }, [selectedKey]);
+
   const employeeSearchOptions = useMemo(() => {
     const query = normalizeSearchName(employeeSearch);
     if (query.length < 2) return [];
@@ -456,6 +466,13 @@ export default function AppLayout() {
 
     const items = [
       {
+        key: '/iis-transactions-shortcut',
+        accessKey: 'page_iis_transactions',
+        icon: <UploadOutlined />,
+        disabled: dashboardSetupActive,
+        label: <span onClick={(e) => { e.preventDefault(); if (!dashboardSetupActive) setUploadOpen(true); }}>Upload Extracted Data</span>
+      },
+      {
         key: '/dashboard',
         accessKey: 'page_dashboard',
         icon: <DashboardOutlined />,
@@ -557,7 +574,7 @@ export default function AppLayout() {
         <Menu
           theme="dark"
           mode="inline"
-          selectedKeys={[selectedKey]}
+          selectedKeys={selectedMenuKeys}
           openKeys={openMenuKeys}
           onOpenChange={setOpenMenuKeys}
           items={menuItems}
@@ -657,6 +674,7 @@ export default function AppLayout() {
       </Layout>
 
       <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
+      <TransactionUploadModal open={uploadOpen} onClose={() => setUploadOpen(false)} />
       <Modal
         title={null}
         open={employeeProfileOpen}
