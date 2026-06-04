@@ -365,7 +365,7 @@ function ReceiverThreadModal({ group, open, onClose }) {
       onCancel={onClose}
       footer={<Button onClick={onClose}>Close</Button>}
       width={1500}
-      destroyOnClose
+      destroyOnHidden
       className="transaction-thread-modal"
       styles={{ body: { display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 150px)', overflow: 'hidden', padding: '12px 24px' } }}
     >
@@ -1367,13 +1367,13 @@ export default function IISTransactionsPage() {
         okText="Save Match"
         okButtonProps={{ disabled: !matchEmployeeId, loading: matchingReceiver, icon: <UserSwitchOutlined /> }}
         confirmLoading={matchingReceiver}
-        destroyOnClose
+        destroyOnHidden
       >
         <Flex vertical gap={12}>
           <Alert
             type="info"
             showIcon
-            message={matchGroup?.receiverName || 'Unmatched receiver'}
+            title={matchGroup?.receiverName || 'Unmatched receiver'}
             description={`This will update every iis-data row for ${matchGroup?.rawReceiverNames?.join(', ') || matchGroup?.receiverName || ''} to use the selected HRPMS employee profile.`}
           />
           <Select
@@ -1398,7 +1398,7 @@ export default function IISTransactionsPage() {
         okText="Export CSV"
         okButtonProps={{ icon: <DownloadOutlined /> }}
         width={800}
-        destroyOnClose
+        destroyOnHidden
       >
         <Flex vertical gap={12} className="transaction-export-modal">
           <Input

@@ -476,19 +476,114 @@ export const clearTransactions = async (req, res, next) => {
   }
 };
 
-export const getTransactionMonitoringSummary = async (_req, res, next) => {
+const splitMonitoringParam = (value) => String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
+
+const buildMonitoringFilterOptions = (rows = []) => ({
+  types: [...new Set(rows.map((row) => row.employeeType).filter(Boolean))].sort(),
+  divisions: [...new Set(rows.map((row) => row.division).filter(Boolean))].sort(),
+  sections: [...new Set(rows.map((row) => row.section).filter(Boolean))].sort(),
+});
+
+const buildMonitoringStats = (rows = []) => {
+  const totalPending = rows.reduce((sum, row) => sum + Number(row.latestPendingCount || 0), 0);
+  const avgRows = rows.filter((row) => Number(row.averageDaysFromLastActed || 0) > 0);
+  const avgDays = avgRows.length
+    ? avgRows.reduce((sum, row) => sum + Number(row.averageDaysFromLastActed || 0), 0) / avgRows.length
+    : 0;
+  return {
+    personnel: rows.length,
+    totalPending,
+    withPending: rows.filter((row) => Number(row.latestPendingCount || 0) > 0).length,
+    avgDays: Number(avgDays.toFixed(1)),
+  };
+};
+
+const buildMonitoringDateColumns = (rows = []) => {
+  const dates = new Map();
+  rows.forEach((row) => {
+    (row.pendingHistory || []).forEach((entry) => {
+      if (!entry.date) return;
+      const key = new Date(entry.date).toISOString();
+      if (!dates.has(key)) dates.set(key, entry.label || '');
+    });
+  });
+  return [...dates.entries()]
+    .map(([date, label]) => ({ date, label }))
+    .sort((left, right) => new Date(left.date) - new Date(right.date));
+};
+
+const resolveMonitoringSummaryData = async () => {
+  const dataViz = await loadDataVizMonitoringRows();
+  const analytics = await getCachedIisAnalytics();
+  if (await latestUploadWins(analytics, dataViz)) {
+    return {
+      rows: mergeMonitoringRowsWithUploadBatch(dataViz.rows || [], analytics.monitoringRows || [], analytics.latestUploadBatch),
+      source: 'latest-upload',
+      latestUploadBatch: analytics.latestUploadBatch,
+    };
+  }
+  if (dataViz.rows?.length) return { rows: dataViz.rows, source: 'summary.xlsx', latestUploadBatch: null };
+  return { rows: analytics.monitoringRows || [], source: 'iis-data', latestUploadBatch: null };
+};
+
+export const getTransactionMonitoringSummary = async (req, res, next) => {
   try {
-    const dataViz = await loadDataVizMonitoringRows();
-    const analytics = await getCachedIisAnalytics();
-    if (await latestUploadWins(analytics, dataViz)) {
-      return res.json({
-        data: mergeMonitoringRowsWithUploadBatch(dataViz.rows || [], analytics.monitoringRows || [], analytics.latestUploadBatch),
-        source: 'latest-upload',
-        latestUploadBatch: analytics.latestUploadBatch,
-      });
-    }
-    if (dataViz.rows?.length) return res.json({ data: dataViz.rows, source: 'summary.xlsx' });
-    return res.json({ data: analytics.monitoringRows });
+    const { rows: allRows, source, latestUploadBatch } = await resolveMonitoringSummaryData();
+
+    const filterOptions = buildMonitoringFilterOptions(allRows);
+    const search = cleanText(req.query.search).toLowerCase();
+    const empTypes = splitMonitoringParam(req.query.employeeType);
+    const divisions = splitMonitoringParam(req.query.division);
+    const sections = splitMonitoringParam(req.query.section);
+
+    const filtered = allRows.filter((row) => {
+      if (search) {
+        const haystack = `${row.employeeName || ''} ${row.division || ''} ${row.section || ''} ${row.employeeType || ''}`.toLowerCase();
+        if (!haystack.includes(search)) return false;
+      }
+      if (empTypes.length && !empTypes.includes(row.employeeType)) return false;
+      if (divisions.length && !divisions.includes(row.division)) return false;
+      if (sections.length && !sections.includes(row.section)) return false;
+      return true;
+    }).sort((left, right) =>
+      (Number(right.latestPendingCount || 0) - Number(left.latestPendingCount || 0))
+      || String(left.employeeName || '').localeCompare(String(right.employeeName || '')));
+
+    const stats = buildMonitoringStats(filtered);
+    const dateColumns = buildMonitoringDateColumns(filtered);
+    const total = filtered.length;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(500, Math.max(1, parseInt(req.query.pageSize, 10) || 20));
+    const data = req.query.all === 'true' ? filtered : filtered.slice((page - 1) * pageSize, page * pageSize);
+
+    return res.json({ data, total, page, pageSize, stats, filterOptions, dateColumns, source, latestUploadBatch });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const anchoredRegex = (value) => new RegExp(`^${String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+
+export const getEmployeeProfile = async (req, res, next) => {
+  try {
+    const employeeId = cleanText(req.query.employeeId);
+    const employeeName = cleanText(req.query.employeeName);
+    const orFilters = [];
+    if (employeeName) orFilters.push({ receiverName: anchoredRegex(employeeName) });
+    if (employeeId && /^[a-f\d]{24}$/i.test(employeeId)) orFilters.push({ 'receiverEmployee._id': employeeId });
+    if (orFilters.length === 0) return res.json({ data: { transactions: [] } });
+
+    const latestUploadFilter = await getLatestUploadFilter();
+    const query = latestUploadFilter
+      ? { $and: [{ $or: orFilters }, latestUploadFilter] }
+      : { $or: orFilters };
+    const rows = await IISTransaction.find(query)
+      .select(TRANSACTION_LIST_FIELDS)
+      .sort({ dateLastActed: -1, uploadedAt: -1 })
+      .limit(5000)
+      .lean()
+      .maxTimeMS(20000);
+    return res.json({ data: { transactions: rows.map(toPublicTransaction) } });
   } catch (error) {
     return next(error);
   }

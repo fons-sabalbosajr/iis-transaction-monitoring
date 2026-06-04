@@ -1,4 +1,4 @@
-import { getCachedIisAnalytics } from '../services/iisDataCacheService.js';
+import { getCachedIisAnalytics, getIisCacheStatus } from '../services/iisDataCacheService.js';
 import { loadDataVizMonitoringRows, loadUnitHistory, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
 import { formatUtcDateLabel, mergeMonitoringRowsWithUploadBatch, shouldUseLatestUploadBatch, toDateKey } from '../utils/iisTransactionAnalytics.js';
 import { normalizeSection } from '../utils/sectionAliases.js';
@@ -91,6 +91,10 @@ const buildDashboardAnalyticsPayload = async () => {
   const transactionSections = [...sectionMap.values()]
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count);
+  const transactionTypes = (analytics.transactionTypes || []).map((row) => ({
+    ...row,
+    sections: mergeNormalizedSections(row.sections),
+  }));
   const trend = useWorkbook
     ? workbookTrend(weeklyHistory.monthlyTotals, useUploadBatch ? uploadBatch : null)
     : analytics.monthlyTrend || [];
@@ -113,6 +117,7 @@ const buildDashboardAnalyticsPayload = async () => {
       trend,
       unitTrend,
       transactionSections,
+      transactionTypes,
     }
   };
 };
@@ -182,10 +187,41 @@ export const logDashboardActivity = async (req, res) => {
   return res.status(202).json({ logged: true });
 };
 
+export const getDashboardSetupStatus = async (_req, res) => {
+  const status = getIisCacheStatus();
+  const step = status.loading
+    ? 'loading-records'
+    : status.analyticsReady
+      ? 'ready'
+      : 'starting';
+
+  return res.json({
+    running: status.loading,
+    step,
+    process: status.loading ? 'Loading dashboard data' : (status.analyticsReady ? 'Dashboard cache ready' : 'Waiting for dashboard request'),
+    cacheReady: status.analyticsReady,
+    startedAt: status.startedAt,
+    completedAt: status.updatedAt,
+    expectedTransactions: 0,
+    loadedTransactions: status.analyticsReady ? 1 : 0,
+    expectedPersonnel: 0,
+    loadedPersonnel: 0,
+  });
+};
+
 export const getDashboardAnalytics = async (_req, res, next) => {
   try {
     const payload = await buildDashboardAnalyticsPayload();
     return res.json(payload.transactionSummary);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getDashboardData = async (_req, res, next) => {
+  try {
+    const payload = await buildDashboardAnalyticsPayload();
+    return res.json(payload);
   } catch (error) {
     return next(error);
   }

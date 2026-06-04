@@ -316,7 +316,7 @@ export default function SettingsPage() {
               <Alert
                 type="info"
                 showIcon
-                message="Dashboard Preferences"
+                title="Dashboard Preferences"
                 description="Configure default views and chart behavior for the IIS Monitoring Dashboard."
               />
               <Card size="small">
@@ -365,7 +365,7 @@ export default function SettingsPage() {
               <Alert
                 type="warning"
                 showIcon
-                message="IIS Record Deduplication"
+                title="IIS Record Deduplication"
                 description="Finds and removes duplicate backup records in the iis-data collection. Keeps the most recently synced copy of each record. Preview before removing."
               />
               <Space wrap>
@@ -400,7 +400,7 @@ export default function SettingsPage() {
               {dupPreview && (
                 <Card size="small">
                   {dupPreview.groups === 0 ? (
-                    <Alert type="success" showIcon message="No duplicates found." />
+                    <Alert type="success" showIcon title="No duplicates found." />
                   ) : (
                     <Flex vertical gap={8}>
                       <Text type="secondary" style={{ fontSize: 12 }}>

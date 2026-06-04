@@ -664,7 +664,7 @@ export default function AppLayout() {
         footer={<Button onClick={() => setEmployeeProfileOpen(false)}>Close</Button>}
         width={1300}
         className="employee-iis-profile-modal"
-        destroyOnClose
+        destroyOnHidden
       >
         {employeeProfile ? (
           <div className="employee-iis-profile">

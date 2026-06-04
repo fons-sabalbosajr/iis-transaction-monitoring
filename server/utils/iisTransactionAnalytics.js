@@ -1,4 +1,5 @@
 export const TRANSACTION_ANALYTICS_FIELDS = [
+  'type',
   'receiverName',
   'receiverEmployee',
   'dateLastActed',
@@ -50,16 +51,32 @@ const personnelIdentityValues = (employee = {}) => [
   readFirst(employee.hrpmsData, ['name', 'fullName', 'full_name', 'employeeName', 'employee_name']),
 ].filter(Boolean);
 
-export const buildPersonnelIndex = (personnel = []) => personnel.map((employee) => {
-  const identityValues = personnelIdentityValues(employee);
-  const normalizedName = normalizePersonKey(employee.name);
-  return {
-    employee,
-    identityKeys: identityValues.map(normalizeIdentity).filter(Boolean),
-    normalizedNames: identityValues.map(normalizePersonKey).filter(Boolean),
-    tokens: normalizedName.split(' ').filter((token) => token.length > 1),
-  };
-});
+export const buildPersonnelIndex = (personnel = []) => {
+  const byIdentityKey = new Map();
+  const byNormalizedName = new Map();
+  const entries = personnel.map((employee) => {
+    const identityKeys = personnelIdentityValues(employee).map(normalizeIdentity).filter(Boolean);
+    const normalizedNames = personnelIdentityValues(employee).map(normalizePersonKey).filter(Boolean);
+    const normalizedName = normalizePersonKey(employee.name);
+    const entry = {
+      employee,
+      identityKeys,
+      normalizedNames,
+      tokens: normalizedName.split(' ').filter((token) => token.length > 1),
+    };
+
+    identityKeys.forEach((key) => {
+      if (!byIdentityKey.has(key)) byIdentityKey.set(key, employee);
+    });
+    normalizedNames.forEach((key) => {
+      if (!byNormalizedName.has(key)) byNormalizedName.set(key, employee);
+    });
+
+    return entry;
+  });
+
+  return { entries, byIdentityKey, byNormalizedName };
+};
 
 export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
   const rowIdentityKeys = [
@@ -69,21 +86,21 @@ export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
     name,
   ].map(normalizeIdentity).filter(Boolean);
 
-  const identityMatch = personnelIndex.find((entry) =>
-    rowIdentityKeys.some((key) => entry.identityKeys.includes(key))
-  );
-  if (identityMatch) return identityMatch.employee;
+  const identityMatch = rowIdentityKeys
+    .map((key) => personnelIndex.byIdentityKey.get(key))
+    .find(Boolean);
+  if (identityMatch) return identityMatch;
 
   const normalizedName = normalizePersonKey(name || embeddedEmployee?.name);
-  const exactNameMatch = personnelIndex.find((entry) => entry.normalizedNames.includes(normalizedName));
-  if (exactNameMatch) return exactNameMatch.employee;
+  const exactNameMatch = personnelIndex.byNormalizedName.get(normalizedName);
+  if (exactNameMatch) return exactNameMatch;
 
   const rowTokens = normalizedName.split(' ').filter((token) => token.length > 1);
   if (rowTokens.length === 0) return null;
 
   let best = null;
   let bestScore = 0;
-  personnelIndex.forEach((entry) => {
+  personnelIndex.entries.forEach((entry) => {
     const matched = rowTokens.filter((token) => entry.tokens.includes(token)).length;
     const score = matched / Math.max(rowTokens.length, entry.tokens.length || 1);
     if (score > bestScore) {
@@ -166,9 +183,34 @@ export const mergeMonitoringRowsWithUploadBatch = (previousRows = [], currentRow
     const current = currentByKey.get(key) || null;
     const previous = previousByKey.get(key) || null;
     const latestPendingCount = Number(current?.latestPendingCount || 0);
-    const pendingHistory = (previous?.pendingHistory || [])
-      .filter((entry) => entry?.date && toDateKey(new Date(entry.date).getTime()) !== toDateKey(new Date(batchDate).getTime()))
-      .concat([{ date: batchDate, label: batchLabel, count: latestPendingCount }]);
+    const historyByDate = new Map();
+
+    (previous?.pendingHistory || []).forEach((entry) => {
+      if (!entry?.date) return;
+      historyByDate.set(new Date(entry.date).toISOString(), {
+        date: new Date(entry.date).toISOString(),
+        label: entry.label || formatUtcDateLabel(new Date(entry.date).getTime()),
+        count: Number(entry.count || 0),
+      });
+    });
+
+    (current?.pendingHistory || []).forEach((entry) => {
+      if (!entry?.date) return;
+      historyByDate.set(new Date(entry.date).toISOString(), {
+        date: new Date(entry.date).toISOString(),
+        label: entry.label || formatUtcDateLabel(new Date(entry.date).getTime()),
+        count: Number(entry.count || 0),
+      });
+    });
+
+    if (!historyByDate.has(batchDate)) {
+      historyByDate.set(batchDate, { date: batchDate, label: batchLabel, count: latestPendingCount });
+    }
+
+    const pendingHistory = [...historyByDate.values()]
+      .sort((left, right) => new Date(left.date) - new Date(right.date));
+    const latestHistoryEntry = pendingHistory[pendingHistory.length - 1] || null;
+    const previousHistoryEntry = pendingHistory[pendingHistory.length - 2] || null;
 
     return {
       summaryKey: key,
@@ -180,11 +222,11 @@ export const mergeMonitoringRowsWithUploadBatch = (previousRows = [], currentRow
       status: current?.status || previous?.status || '',
       matchedPersonnel: Boolean(current?.matchedPersonnel || previous?.matchedPersonnel),
       pendingHistory,
-      latestPendingDate: batchDate,
-      latestPendingLabel: batchLabel,
-      latestPendingCount,
+      latestPendingDate: latestHistoryEntry?.date || batchDate,
+      latestPendingLabel: latestHistoryEntry?.label || batchLabel,
+      latestPendingCount: Number(latestHistoryEntry?.count ?? latestPendingCount),
       averageDaysFromLastActed: latestPendingCount ? Number(current?.averageDaysFromLastActed || 0) : 0,
-      previousPendingCount: Number(previous?.latestPendingCount || 0),
+      previousPendingCount: Number(previousHistoryEntry?.count ?? previous?.latestPendingCount ?? 0),
     };
   }).sort((left, right) => right.latestPendingCount - left.latestPendingCount || left.employeeName.localeCompare(right.employeeName));
 };
@@ -276,6 +318,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   const personnelIndex = buildPersonnelIndex(personnel);
   const receiverMap = new Map();
   const sectionMap = new Map();
+  const typeMap = new Map();
   const unitTrendMap = new Map();
   const monthlyMap = new Map();
   let earliestDataTime = 0;
@@ -337,7 +380,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     return receiver;
   };
 
-  preparedRows.forEach(({ profile, dataTime }) => {
+  preparedRows.forEach(({ transaction, profile, dataTime }) => {
     const receiver = ensureReceiver(profile);
 
     includedWeeklyWindows.forEach((window) => {
@@ -355,6 +398,13 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
       const section = sectionMap.get(sectionKey);
       section.count += 1;
       section.latest = Math.max(section.latest, dataTime);
+
+      const typeKey = cleanText(transaction.type) || 'Unspecified';
+      if (!typeMap.has(typeKey)) typeMap.set(typeKey, { key: typeKey, type: typeKey, count: 0, latest: 0, sections: {} });
+      const typeEntry = typeMap.get(typeKey);
+      typeEntry.count += 1;
+      typeEntry.latest = Math.max(typeEntry.latest, dataTime);
+      typeEntry.sections[sectionKey] = (typeEntry.sections[sectionKey] || 0) + 1;
     }
 
     if (dataTime >= MONTHLY_TREND_START_TIME) {
@@ -439,6 +489,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     monthlyTrend,
     unitTrend,
     transactionSections: [...sectionMap.values()].sort((left, right) => right.count - left.count),
+    transactionTypes: [...typeMap.values()].sort((left, right) => right.count - left.count || left.type.localeCompare(right.type)),
     monitoringRows,
   };
 };

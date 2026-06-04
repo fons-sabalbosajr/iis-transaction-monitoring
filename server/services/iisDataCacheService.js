@@ -1,6 +1,7 @@
 import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import {
+  TRANSACTION_ANALYTICS_FIELDS,
   buildIisTransactionAnalytics,
   buildPersonnelIndex,
   findPersonnelMatch,
@@ -9,16 +10,28 @@ import {
   selectLatestUploadBatch,
 } from '../utils/iisTransactionAnalytics.js';
 
-const CACHE_TTL_MS = 60 * 1000;
+// Remote Mongo hydration of the full `iis-data` collection is slow (~20-25s for
+// ~29k docs). Keep the base snapshot warm for 30 minutes and serve it
+// stale-while-revalidate so dashboard / IIS Data Management requests never block
+// on a full collection scan after the first warm-up.
+const CACHE_TTL_MS = 30 * 60 * 1000;
 
-const TRANSACTION_CACHE_FIELDS = [
+const ANALYTICS_TRANSACTION_CACHE_FIELDS = [TRANSACTION_ANALYTICS_FIELDS, 'dateStarted'].join(' ');
+
+const RECEIVER_GROUP_TRANSACTION_CACHE_FIELDS = [
   'transactionKey', 'transactionNo', 'receiverName', 'receiverEmployee',
   'senderName', 'senderEmployee', 'type', 'status', 'sourceFile',
   'dateLastActed', 'dateStarted', 'daysFromLastActed', 'uploadedAt',
 ].join(' ');
 
-let baseCache = null;
-let baseRequest = null;
+let analyticsBaseCache = null;
+let analyticsBaseRequest = null;
+let analyticsBaseVersion = 0;
+let analyticsBaseRequestStartedAt = null;
+let receiverBaseCache = null;
+let receiverBaseRequest = null;
+let receiverBaseVersion = 0;
+let receiverBaseRequestStartedAt = null;
 let analyticsCache = null;
 let receiverGroupsCache = null;
 
@@ -36,30 +49,102 @@ const compactEmployee = (employee) => employee ? {
 } : null;
 
 export const invalidateIisDataCache = () => {
-  baseCache = null;
-  baseRequest = null;
-  analyticsCache = null;
-  receiverGroupsCache = null;
+  // Preserve the last good snapshot and derived analytics so requests can keep
+  // serving stale data while a background refresh rebuilds the cache.
+  // When the refreshed base snapshot lands it bumps `baseVersion`, which causes
+  // the derived caches to be recomputed lazily on the next read.
+  if (!analyticsBaseCache) {
+    analyticsCache = null;
+  }
+  if (!receiverBaseCache) {
+    receiverGroupsCache = null;
+  }
+
+  // Kick off a background refresh so the next request is served from a warm
+  // snapshot instead of blocking on a full collection scan (e.g. after upload).
+  refreshAnalyticsBaseData().catch(() => {});
+  if (receiverBaseCache || receiverGroupsCache) refreshReceiverBaseData().catch(() => {});
 };
 
-const getBaseData = async () => {
-  if (isFresh(baseCache)) return baseCache.value;
-  if (!baseRequest) {
-    baseRequest = Promise.all([
-      IISTransaction.find({}).select(TRANSACTION_CACHE_FIELDS).lean().maxTimeMS(20000),
-      IISPersonnel.find({}).lean().maxTimeMS(10000),
-    ])
-      .then(([transactions, personnel]) => {
-        const value = { transactions, personnel };
-        baseCache = { value, createdAt: Date.now() };
-        return value;
-      })
-      .finally(() => {
-        baseRequest = null;
-      });
-  }
-  return baseRequest;
+const refreshAnalyticsBaseData = () => {
+  if (analyticsBaseRequest) return analyticsBaseRequest;
+  analyticsBaseRequestStartedAt = Date.now();
+  analyticsBaseRequest = Promise.all([
+    IISTransaction.find({}).select(ANALYTICS_TRANSACTION_CACHE_FIELDS).lean().maxTimeMS(45000),
+    IISPersonnel.find({}).lean().maxTimeMS(15000),
+  ])
+    .then(([transactions, personnel]) => {
+      const value = { transactions, personnel };
+      analyticsBaseVersion += 1;
+      analyticsBaseCache = { value, createdAt: Date.now(), version: analyticsBaseVersion };
+      return value;
+    })
+    .finally(() => {
+      analyticsBaseRequest = null;
+      analyticsBaseRequestStartedAt = null;
+    });
+  return analyticsBaseRequest;
 };
+
+const refreshReceiverBaseData = () => {
+  if (receiverBaseRequest) return receiverBaseRequest;
+  receiverBaseRequestStartedAt = Date.now();
+  receiverBaseRequest = Promise.all([
+    IISTransaction.find({}).select(RECEIVER_GROUP_TRANSACTION_CACHE_FIELDS).lean().maxTimeMS(45000),
+    IISPersonnel.find({}).lean().maxTimeMS(15000),
+  ])
+    .then(([transactions, personnel]) => {
+      const value = { transactions, personnel };
+      receiverBaseVersion += 1;
+      receiverBaseCache = { value, createdAt: Date.now(), version: receiverBaseVersion };
+      return value;
+    })
+    .finally(() => {
+      receiverBaseRequest = null;
+      receiverBaseRequestStartedAt = null;
+    });
+  return receiverBaseRequest;
+};
+
+const getAnalyticsBaseData = async () => {
+  if (isFresh(analyticsBaseCache)) return analyticsBaseCache.value;
+  // Stale-while-revalidate: when a snapshot already exists, return it
+  // immediately and refresh in the background. Only the very first request
+  // (cold cache) waits for the full collection scan.
+  if (analyticsBaseCache) {
+    refreshAnalyticsBaseData().catch(() => {});
+    return analyticsBaseCache.value;
+  }
+  return refreshAnalyticsBaseData();
+};
+
+const getReceiverBaseData = async () => {
+  if (isFresh(receiverBaseCache)) return receiverBaseCache.value;
+  if (receiverBaseCache) {
+    refreshReceiverBaseData().catch(() => {});
+    return receiverBaseCache.value;
+  }
+  return refreshReceiverBaseData();
+};
+
+export const warmIisDataCaches = async () => {
+  try {
+    await getCachedIisAnalytics();
+    getCachedReceiverGroups().catch(() => {});
+  } catch (error) {
+    console.warn('IIS cache warm-up skipped:', error.message);
+  }
+};
+
+export const getIisCacheStatus = () => ({
+  loading: Boolean(analyticsBaseRequest),
+  baseReady: Boolean(analyticsBaseCache),
+  analyticsReady: Boolean(analyticsCache),
+  receiverGroupsReady: Boolean(receiverGroupsCache),
+  baseFresh: isFresh(analyticsBaseCache),
+  startedAt: analyticsBaseRequestStartedAt ? new Date(analyticsBaseRequestStartedAt).toISOString() : null,
+  updatedAt: analyticsBaseCache?.createdAt ? new Date(analyticsBaseCache.createdAt).toISOString() : null,
+});
 
 const buildReceiverGroups = (transactions, personnel) => {
   const personnelIndex = buildPersonnelIndex(personnel);
@@ -132,18 +217,18 @@ const buildReceiverGroups = (transactions, personnel) => {
 };
 
 export const getCachedIisAnalytics = async () => {
-  if (isFresh(analyticsCache)) return analyticsCache.value;
-  const { transactions, personnel } = await getBaseData();
+  const { transactions, personnel } = await getAnalyticsBaseData();
+  if (analyticsCache && analyticsCache.version === analyticsBaseCache?.version) return analyticsCache.value;
   const value = buildIisTransactionAnalytics(transactions, personnel);
-  analyticsCache = { value, createdAt: Date.now() };
+  analyticsCache = { value, version: analyticsBaseCache?.version ?? analyticsBaseVersion };
   return value;
 };
 
 export const getCachedReceiverGroups = async () => {
-  if (isFresh(receiverGroupsCache)) return receiverGroupsCache.value;
-  const { transactions, personnel } = await getBaseData();
+  const { transactions, personnel } = await getReceiverBaseData();
+  if (receiverGroupsCache && receiverGroupsCache.version === receiverBaseCache?.version) return receiverGroupsCache.value;
   const latestBatch = selectLatestUploadBatch(transactions);
   const value = buildReceiverGroups(latestBatch.rows.length ? latestBatch.rows : transactions, personnel);
-  receiverGroupsCache = { value, createdAt: Date.now() };
+  receiverGroupsCache = { value, version: receiverBaseCache?.version ?? receiverBaseVersion };
   return value;
 };

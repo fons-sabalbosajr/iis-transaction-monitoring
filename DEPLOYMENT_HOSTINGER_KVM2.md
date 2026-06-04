@@ -300,7 +300,7 @@ After pushing changes to GitHub:
 ```bash
 ssh deploy@72.61.125.232
 cd /var/www/embr3-iis-monitoring
-git pull
+git pull origin main
 
 cd server
 npm install

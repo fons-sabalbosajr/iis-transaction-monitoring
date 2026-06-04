@@ -359,6 +359,7 @@ const enrichRows = (rows, personnel) => {
       employeeType: employee?.employeeType || row.employeeType || "",
       division: normalizeDiv(employee?.division || row.division || "", section),
       section,
+      status: employee?.status || row.status || "",
       matchedPersonnel: Boolean(employee),
       latestPendingDate: row.latestPendingDate || latest?.date || null,
       latestPendingLabel:
@@ -518,8 +519,6 @@ export default function TableManagerPage() {
   const [detailActiveTab, setDetailActiveTab] = useState('profile');
   const canViewTransactionDetails = hasAccess(user, 'iis_transactions_details');
   const [currentTime] = useState(() => Date.now());
-  const currentPage = pagination.current;
-  const currentPageSize = pagination.pageSize;
 
   const loadData = useCallback(
     async (event) => {
@@ -529,16 +528,15 @@ export default function TableManagerPage() {
         "embr3:iis-personnel-changed",
       ].includes(event?.type);
       if (isDataChangeEvent) clearSessionMonitoringCache();
-      const nextPage = isDataChangeEvent ? 1 : currentPage;
-      if (isDataChangeEvent && currentPage !== 1) {
+      const nextPage = isDataChangeEvent ? 1 : pagination.current;
+      if (isDataChangeEvent && pagination.current !== 1) {
         setPagination((prev) => ({ ...prev, current: 1 }));
       }
 
       setLoading(true);
       try {
         const summaryParams = {
-          page: nextPage,
-          pageSize: currentPageSize,
+          all: true,
           search: debouncedSearch || undefined,
           employeeType: employeeTypeFilter.length ? employeeTypeFilter.join(",") : undefined,
           division: divisionFilter.length ? divisionFilter.join(",") : undefined,
@@ -558,8 +556,8 @@ export default function TableManagerPage() {
         setServerFilterOptions(summaryRes.data.filterOptions || null);
         setServerDateColumns(summaryRes.data.dateColumns || []);
         setPagination((prev) => ({
-          current: summaryRes.data.page || nextPage,
-          pageSize: summaryRes.data.pageSize || prev.pageSize,
+          current: nextPage,
+          pageSize: prev.pageSize,
         }));
       } catch (error) {
         const cachedFallback = _monitoringCache || await loadSessionMonitoringCache();
@@ -576,7 +574,7 @@ export default function TableManagerPage() {
         setLoading(false);
       }
     },
-    [currentPage, currentPageSize, debouncedSearch, divisionFilter, employeeTypeFilter, messageApi, sectionFilter],
+    [debouncedSearch, divisionFilter, employeeTypeFilter, messageApi, pagination.current, sectionFilter],
   );
 
   const loadPersonnelRows = useCallback(async () => {
@@ -700,7 +698,7 @@ export default function TableManagerPage() {
   );
 
   const filteredRows = useMemo(
-    () => rows,
+    () => rows.filter((row) => !(normalizeName(row.status) === 'resigned' && toNumber(row.latestPendingCount) === 0)),
     [rows],
   );
 
@@ -1133,7 +1131,7 @@ export default function TableManagerPage() {
         onCancel={() => setDetailRow(null)}
         width="min(96vw, 1200px)"
         footer={null}
-        destroyOnClose
+        destroyOnHidden
         className="monitoring-detail-modal"
         title={null}
         centered

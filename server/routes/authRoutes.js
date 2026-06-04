@@ -13,7 +13,7 @@ import {
   updatePreferences,
   verifyEmail
 } from '../controllers/authController.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { optionalProtect, protect } from '../middleware/authMiddleware.js';
 import { validate } from '../middleware/validate.js';
 import { env } from '../config/env.js';
 
@@ -76,7 +76,7 @@ router.post(
 );
 
 router.post('/logout', protect, logout);
-router.get('/me', protect, me);
+router.get('/me', optionalProtect, me);
 router.patch('/me/preferences', protect, updatePreferences);
 
 router.post(

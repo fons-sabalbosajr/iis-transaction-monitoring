@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import ExcelJS from 'exceljs';
@@ -20,6 +20,59 @@ const EXCLUDED_WEEK_KEYS = new Set(['2026-04-02', '2026-04-09']);
 let _cache = null;
 let _unitCache = null;
 let _monitoringCache = null;
+let _summaryWorkbook = null;
+let _summaryWorkbookPromise = null;
+let _summaryWorkbookMtimeMs = 0;
+
+const clearSummaryWorkbookState = () => {
+  _summaryWorkbook = null;
+  _summaryWorkbookPromise = null;
+  _summaryWorkbookMtimeMs = 0;
+};
+
+const clearSummaryDerivedCaches = () => {
+  _cache = null;
+  _unitCache = null;
+  _monitoringCache = null;
+  clearSummaryWorkbookState();
+};
+
+const getSummaryWorkbook = async () => {
+  if (!existsSync(SUMMARY_FILE)) {
+    clearSummaryWorkbookState();
+    return null;
+  }
+
+  let stats;
+  try {
+    stats = statSync(SUMMARY_FILE);
+  } catch (err) {
+    clearSummaryWorkbookState();
+    throw err;
+  }
+
+  const mtimeMs = stats.mtimeMs || 0;
+  if (_summaryWorkbook && _summaryWorkbookMtimeMs === mtimeMs) return _summaryWorkbook;
+  if (_summaryWorkbookPromise && _summaryWorkbookMtimeMs === mtimeMs) return _summaryWorkbookPromise;
+
+  const buffer = readFileSync(SUMMARY_FILE);
+  const workbook = new ExcelJS.Workbook();
+  _summaryWorkbookMtimeMs = mtimeMs;
+  _summaryWorkbookPromise = workbook.xlsx.load(buffer)
+    .then(() => {
+      _summaryWorkbook = workbook;
+      return workbook;
+    })
+    .catch((error) => {
+      clearSummaryWorkbookState();
+      throw error;
+    })
+    .finally(() => {
+      _summaryWorkbookPromise = null;
+    });
+
+  return _summaryWorkbookPromise;
+};
 
 const extractCellValue = (cell, defval = null) => {
   let v = cell.value;
@@ -69,9 +122,7 @@ export const loadWeeklyHistory = async () => {
   }
 
   try {
-    const buffer = readFileSync(SUMMARY_FILE);
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(buffer);
+    const workbook = await getSummaryWorkbook();
     const sheet = workbook.getWorksheet(DATA_VIZ_BD_SHEET);
 
     if (!sheet) {
@@ -138,7 +189,7 @@ export const loadWeeklyHistory = async () => {
 
 /** Clears the in-memory cache (useful after a file update). */
 export const clearWeeklyHistoryCache = () => {
-  _cache = null;
+  clearSummaryDerivedCaches();
 };
 
 const formatUnitDate = (date) =>
@@ -181,9 +232,7 @@ export const loadUnitHistory = async () => {
   }
 
   try {
-    const buffer = readFileSync(SUMMARY_FILE);
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(buffer);
+    const workbook = await getSummaryWorkbook();
     const sheet = workbook.getWorksheet(DATA_VIZ_UNIT_SHEET);
 
     if (!sheet) {
@@ -238,7 +287,7 @@ export const loadUnitHistory = async () => {
 
 /** Clears the unit history cache (useful after a file update). */
 export const clearUnitHistoryCache = () => {
-  _unitCache = null;
+  clearSummaryDerivedCaches();
 };
 
 /**
@@ -255,9 +304,7 @@ export const loadDataVizMonitoringRows = async () => {
   }
 
   try {
-    const buffer = readFileSync(SUMMARY_FILE);
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(buffer);
+    const workbook = await getSummaryWorkbook();
     const sheet = workbook.getWorksheet(DATA_VIZ_SHEET);
 
     if (!sheet) {
@@ -314,7 +361,7 @@ export const loadDataVizMonitoringRows = async () => {
     const previous = activeDateColumns.length > 1 ? activeDateColumns[activeDateColumns.length - 2] : null;
 
     const monitoringRows = rawEmployeeRows.map((row) => {
-      const pendingHistory = activeDateColumns.map((column) => {
+      const pendingHistory = dateColumns.map((column) => {
         const entry = row.history.find((item) => item.key === column.key);
         return {
           date: column.date.toISOString(),
@@ -358,5 +405,5 @@ export const loadDataVizMonitoringRows = async () => {
 
 /** Clears the data_viz monitoring cache. */
 export const clearDataVizMonitoringCache = () => {
-  _monitoringCache = null;
+  clearSummaryDerivedCaches();
 };

@@ -237,7 +237,7 @@ export const logout = (req, res) => {
 };
 
 export const me = (req, res) => {
-  res.json({ user: publicUser(req.user) });
+  res.json({ user: req.user ? publicUser(req.user) : null });
 };
 
 export const updatePreferences = async (req, res, next) => {

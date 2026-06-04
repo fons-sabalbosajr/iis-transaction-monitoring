@@ -795,7 +795,7 @@ function LogsTab() {
           setEditingLog(null);
         }}
         okText="Save"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={logForm} layout="vertical">
           <Form.Item name="level" label="Level" rules={[{ required: true }]}>
@@ -1423,7 +1423,7 @@ function UserAccessModal({ user, open, onClose, onSave }) {
       okText="Save Access"
       confirmLoading={savingAccess}
       width={920}
-      destroyOnClose
+      destroyOnHidden
     >
       <Alert
         type="info"
@@ -2727,7 +2727,7 @@ function IisLinkLoaderTab() {
           </Space>
         }
         width={800}
-        destroyOnClose
+        destroyOnHidden
       >
         {selectedRecord && (
           <Descriptions

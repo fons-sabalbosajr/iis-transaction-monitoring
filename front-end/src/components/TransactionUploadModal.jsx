@@ -317,13 +317,13 @@ export default function TransactionUploadModal({ open, onClose }) {
             </div>
           </Upload.Dragger>
           {monitoringUploading && (
-            <Alert type="info" showIcon icon={<LoadingOutlined spin />} message="Saving monitoring summary to MongoDB…" />
+            <Alert type="info" showIcon icon={<LoadingOutlined spin />} title="Saving monitoring summary to MongoDB..." />
           )}
           {monitoringStats && (
             <Alert
               type="success"
               showIcon
-              message="Monitoring summary saved"
+              title="Monitoring summary saved"
               description={`${monitoringStats.imported.toLocaleString()} personnel rows imported from ${monitoringStats.sourceFile}.`}
             />
           )}
@@ -403,7 +403,7 @@ export default function TransactionUploadModal({ open, onClose }) {
           type="success"
           showIcon
           icon={<CheckCircleOutlined />}
-          message="Upload complete"
+          title="Upload complete"
           description={`Saved ${summary?.inserted ?? 0} new rows · refreshed ${summary?.updated ?? 0} rows · ${summary?.skipped ?? 0} unchanged/duplicate rows skipped`}
           action={null}
         />

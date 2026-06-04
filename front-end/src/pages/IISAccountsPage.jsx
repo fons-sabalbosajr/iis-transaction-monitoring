@@ -239,7 +239,7 @@ function EmployeeDetailsModal({ open, loading, data, onClose }) {
       footer={<Button size="small" onClick={onClose}>Close</Button>}
       width={820}
       className="employee-conversation-modal"
-      destroyOnClose
+      destroyOnHidden
     >
       {loading ? (
         <Skeleton active paragraph={{ rows: 8 }} />
@@ -302,7 +302,7 @@ function AccountFormModal({ open, onClose, onSave, initial }) {
       onOk={() => form.submit()}
       okText={isEdit ? "Save Changes" : "Add Account"}
       title={isEdit ? "Edit IIS Account" : "Add IIS Account"}
-      destroyOnClose
+      destroyOnHidden
       afterOpenChange={(v) => {
         if (v) form.setFieldsValue(initial || BLANK_SERVER);
       }}
@@ -518,7 +518,7 @@ function PersonnelFormModal({ open, onClose, onSave, initial, loading }) {
       okText={isEdit ? "Save Changes" : "Add Personnel"}
       confirmLoading={loading}
       title={isEdit ? "Edit Personnel Record" : "Add Personnel Record"}
-      destroyOnClose
+      destroyOnHidden
       afterOpenChange={(v) => {
         if (v) form.setFieldsValue(initial || BLANK_PERSONNEL);
       }}

@@ -29,10 +29,12 @@ import {
   Badge,
   Button,
   Card,
+  Col,
   Empty,
   Input,
   Modal,
   Progress,
+  Row,
   Select,
   Skeleton,
   Space,
@@ -128,7 +130,6 @@ const DIVISION_ALIASES = {
   ],
 };
 
-// Parse VITE_DIVISION_ACRONYMS: maps full division names → codes (for direct lookup)
 const parseEnvJson = (rawValue, fallback = {}) => {
   const raw = String(rawValue || "").trim().replace(/^['"]|['"]$/g, "");
   if (!raw) return fallback;
@@ -152,7 +153,6 @@ const CHART_COLORS = [
   "#c2410c",
 ];
 
-// Parse VITE_SECTION_OR_UNIT_ACRONYMS from env (handles trailing commas in JSON)
 const SECTION_ACRONYM_FALLBACKS = {
   "Air and Water Permitting": "AWPS",
   "Air and Water Permitting Section": "AWPS",
@@ -185,7 +185,6 @@ const SECTION_ACRONYM_FALLBACKS = {
   "Commission On Audit": "COA",
 };
 
-// Parse VITE_SECTION_DIVISION_MAP: maps section acronym → division code
 const DEFAULT_SECTION_DIVISION_MAP = {
   CHWPS: "CPD",
   AWPS: "CPD",
@@ -261,29 +260,6 @@ const EMPTY_TRANSACTION_SUMMARY = {
   transactionSections: [],
   transactionTypes: [],
 };
-
-const DASHBOARD_LOAD_STEPS = [
-  {
-    key: "cache",
-    title: "Checking cached dashboard data",
-    detail: "Looking for a prepared payload for this session.",
-  },
-  {
-    key: "fetch",
-    title: "Fetching IIS monitoring data",
-    detail: "Requesting the latest cached MongoDB analytics from the server.",
-  },
-  {
-    key: "calculate",
-    title: "Calculating dashboard metrics",
-    detail: "Preparing totals, pending history, average days, trends, and section breakdowns.",
-  },
-  {
-    key: "render",
-    title: "Preparing dashboard view",
-    detail: "Binding filters, charts, tables, and export-ready rows.",
-  },
-];
 
 const RISK_OPTIONS = [
   { value: "all", label: "All Pending Levels" },
@@ -363,6 +339,43 @@ const getPastHistory = (row) =>
     )
     .map((entry) => ({ ...entry, date: normalizeMonitoringSnapshotDate(entry.date) }))
     .sort((left, right) => new Date(left.date) - new Date(right.date));
+const fillGrandAverageHistory = (history = []) => {
+  const nextKnownAverage = new Array(history.length).fill(0);
+  let fallbackAverage = 0;
+
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const point = history[index];
+    const averageDays = toNumber(point?.averageDays);
+    if (averageDays > 0) fallbackAverage = averageDays;
+    nextKnownAverage[index] = fallbackAverage;
+  }
+
+  fallbackAverage = 0;
+  return history.map((point, index) => {
+    const totalPending = toNumber(point?.totalPending);
+    const averageDays = toNumber(point?.averageDays);
+    if (!totalPending || averageDays > 0) {
+      if (averageDays > 0) fallbackAverage = averageDays;
+      return {
+        ...point,
+        averageStatus: getAverageStatus(averageDays),
+      };
+    }
+
+    const recoveredAverage = fallbackAverage || nextKnownAverage[index] || 0;
+    if (recoveredAverage > 0) fallbackAverage = recoveredAverage;
+    return {
+      ...point,
+      averageDays: recoveredAverage,
+      averageStatus: getAverageStatus(recoveredAverage),
+    };
+  });
+};
+const previousGrandAverageSnapshot = (history = []) =>
+  history.find((point, index) => {
+    if (index === 0) return false;
+    return toNumber(point?.totalPending) > 0 && toNumber(point?.averageDays) > 0;
+  }) || history[1] || null;
 const initials = (value = "") =>
   String(value)
     .split(/\s+/)
@@ -388,6 +401,13 @@ const getRiskBand = (count) => {
   if (total <= 5) return "low";
   if (total <= 20) return "medium";
   return "high";
+};
+const getRiskColor = (count) => {
+  const band = getRiskBand(count);
+  if (band === "high") return "#e11d48";
+  if (band === "medium") return "#f59e0b";
+  if (band === "low") return "#10b981";
+  return "#94a3b8";
 };
 const riskLabel = (risk) =>
   RISK_OPTIONS.find((item) => item.value === risk)?.label ||
@@ -585,9 +605,8 @@ let _dashboardCache = {};
 let _dashboardRequest = {};
 const DASHBOARD_REFRESH_MS = 60000;
 const DASHBOARD_CLIENT_CACHE_TTL_MS = 2 * 60 * 1000;
-const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v7";
-const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v7";
-const DASHBOARD_SETUP_STATE_KEY = "embr3.dashboard.setup.state.v1";
+const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v9";
+const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v9";
 let _dashboardCacheTime = {};
 
 const dashboardModeKey = (publicMode) => (publicMode ? "public" : "private");
@@ -627,61 +646,6 @@ const hasFreshDashboardCache = (publicMode = false) => {
       _dashboardCacheTime[modeKey] &&
       Date.now() - _dashboardCacheTime[modeKey] < DASHBOARD_CLIENT_CACHE_TTL_MS,
   );
-};
-
-const loadDashboardSetupState = () => {
-  try {
-    return secureStorage.getItemSync(DASHBOARD_SETUP_STATE_KEY);
-  } catch {
-    return null;
-  }
-};
-
-const saveDashboardSetupState = (state) => {
-  try {
-    secureStorage.setItemSync(DASHBOARD_SETUP_STATE_KEY, state);
-  } catch {
-    // Ignore storage limits; the live request still owns the setup state.
-  }
-};
-
-const clearDashboardSetupState = () => {
-  try {
-    secureStorage.removeItem(DASHBOARD_SETUP_STATE_KEY);
-  } catch {
-    // Ignore storage limits.
-  }
-};
-
-const formatElapsed = (ms = 0) => {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${minutes}:${String(seconds).padStart(2, "0")}`;
-};
-
-const progressFromSetupStatus = (status = {}) => {
-  if (status.step === "ready" || status.cacheReady) return 96;
-  if (status.step === "error") return 100;
-  const expected = toNumber(status.expectedTransactions) + toNumber(status.expectedPersonnel);
-  const loaded = toNumber(status.loadedTransactions) + toNumber(status.loadedPersonnel);
-  if (expected > 0 && loaded > 0) return Math.min(94, Math.max(38, Math.round((loaded / expected) * 86)));
-  const stepProgress = {
-    starting: 18,
-    counting: 26,
-    "loading-records": 46,
-    "calculating-analytics": 72,
-    "building-analytics": 82,
-    "merging-snapshots": 92,
-  };
-  return stepProgress[status.step] || 24;
-};
-
-const stepFromSetupStatus = (status = {}) => {
-  if (["calculating-analytics", "building-analytics"].includes(status.step)) return 2;
-  if (["merging-snapshots", "ready"].includes(status.step)) return 3;
-  if (["counting", "loading-records", "starting"].includes(status.step)) return 1;
-  return 0;
 };
 
 const getPublicVisitorId = () => {
@@ -816,7 +780,9 @@ function DocumentTypeChart({ data }) {
           transition={{ delay: index * 0.025 }}
         >
           <div className="document-type-label">
-            <Text strong>{item.type}</Text>
+            <Tooltip title={item.type}>
+              <Text strong>{item.type}</Text>
+            </Tooltip>
           </div>
           <div
             className="document-type-track"
@@ -830,9 +796,7 @@ function DocumentTypeChart({ data }) {
               />
             </Tooltip>
           </div>
-          <Text className="document-type-value">
-            {formatNumber(item.count)}
-          </Text>
+          <Text className="document-type-value">{formatNumber(item.count)}</Text>
         </motion.div>
       ))}
     </div>
@@ -891,37 +855,37 @@ function PendingPersonnelTable({
   data,
   limit = 6,
   pagination = false,
+  loading = false,
   emptyDescription = "No pending personnel for the selected filters",
 }) {
   const rows = data
     .filter((row) => row.current > 0)
     .sort((left, right) => right.current - left.current)
     .slice(0, limit || undefined);
-  if (!rows.length)
+
+  if (!rows.length && !loading) {
     return (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
         description={emptyDescription}
       />
     );
+  }
 
   const extractionStart = Date.UTC(2026, 0, 1);
-
-  // Collect unique date keys from the 2026 extraction window across the full filtered set.
   const allDateKeys = [
     ...new Set(
       data.flatMap((row) =>
         row.history
           .filter((entry) => {
-            const t = new Date(entry.date).getTime();
-            return t >= extractionStart && t <= Date.now();
+            const time = new Date(entry.date).getTime();
+            return time >= extractionStart && time <= Date.now();
           })
           .map((entry) => new Date(entry.date).toISOString().slice(0, 10)),
       ),
     ),
   ].sort();
 
-  // Fast lookup: rowKey → dateKey → count
   const historyMap = new Map(
     rows.map((row) => [
       row.key,
@@ -940,9 +904,7 @@ function PendingPersonnelTable({
     align: "center",
     width: 68,
     render: (_, row) => {
-      const count = historyMap.get(row.key)?.get(dateKey);
-      if (count === undefined || count === null)
-        return <Text type="secondary">—</Text>;
+      const count = historyMap.get(row.key)?.get(dateKey) ?? 0;
       return (
         <Badge
           count={formatNumber(count)}
@@ -960,101 +922,148 @@ function PendingPersonnelTable({
     },
   }));
 
-  return (
-    <Table
-      className="dashboard-top-personnel-table iis-monitoring-table"
-      dataSource={rows}
-      pagination={pagination}
-      rowKey="key"
-      size="small"
-      bordered
-      scroll={{ x: "max-content" }}
-      columns={[
-        {
-          title: "Personnel",
-          key: "personnel",
-          fixed: "left",
-          width: 190,
-          render: (_, row) => (
-            <div className="dashboard-personnel-cell">
-              <Avatar
-                size={26}
-                style={{ background: colorFromName(row.employeeName) }}
-              >
-                {initials(row.employeeName)}
-              </Avatar>
-              <div>
-                <Text strong>{row.employeeName}</Text>
-                <Text type="secondary">{row.division}</Text>
+  const loadingOverlay = loading ? (
+    <div className="dashboard-top-personnel-loading" aria-live="polite">
+      <div className="dashboard-top-personnel-loading-badge">
+        <span className="dashboard-top-personnel-loading-dot" />
+        Refreshing pending personnel history
+      </div>
+    </div>
+  ) : null;
+
+  if (loading && !data.length) {
+    return (
+      <div className="dashboard-top-personnel-skeleton" aria-hidden="true">
+        {Array.from({ length: Math.max(4, limit || 6) }).map((_, index) => (
+          <div className="dashboard-top-personnel-skeleton-row" key={`pending-skeleton-${index}`}>
+            <div className="dashboard-top-personnel-skeleton-personnel">
+              <Skeleton.Avatar active size={28} shape="circle" />
+              <div className="dashboard-top-personnel-skeleton-copy">
+                <Skeleton.Input active size="small" style={{ width: 132 }} />
+                <Skeleton.Input active size="small" style={{ width: 92 }} />
               </div>
             </div>
-          ),
-        },
-        {
-          title: "Current",
-          dataIndex: "current",
-          key: "current",
-          align: "center",
-          fixed: "left",
-          width: 82,
-          render: (value) => (
-            <Badge
-              count={formatNumber(value)}
-              overflowCount={Number.MAX_SAFE_INTEGER}
-              style={{
-                backgroundColor:
-                  toNumber(value) > 20
-                    ? "#e11d48"
-                    : toNumber(value) > 5
-                      ? "#f59e0b"
-                      : "#10b981",
-              }}
-            />
-          ),
-        },
-        {
-          title: "Section",
-          dataIndex: "section",
-          key: "section",
-          fixed: "left",
-          width: 110,
-        },
-        ...dateColumns,
-        {
-          title: "Avg Days",
-          dataIndex: "averageDays",
-          key: "averageDays",
-          align: "center",
-          width: 96,
-          sorter: (a, b) => toNumber(a.averageDays) - toNumber(b.averageDays),
-          render: (value) => {
-            const days = toNumber(value);
-            const color =
-              days <= 7 ? "#10b981" : days <= 30 ? "#f59e0b" : "#e11d48";
-            const bg =
-              days <= 7
-                ? "rgba(16,185,129,0.12)"
-                : days <= 30
-                  ? "rgba(245,158,11,0.12)"
-                  : "rgba(225,29,72,0.12)";
-            const pct = Math.min(100, (days / 60) * 100);
-            return (
-              <div className="personnel-avg-days-cell">
-                <span
-                  className="personnel-avg-days-value"
-                  style={{ color, background: bg }}
+            <div className="dashboard-top-personnel-skeleton-metrics">
+              {Array.from({ length: 5 }).map((_, metricIndex) => (
+                <Skeleton.Button
+                  active
+                  block
+                  key={`pending-skeleton-metric-${index}-${metricIndex}`}
+                  size="small"
+                  style={{ width: 66 }}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="dashboard-top-personnel-table-wrap">
+      {loadingOverlay}
+      <Table
+        className="dashboard-top-personnel-table iis-monitoring-table"
+        dataSource={rows}
+        pagination={pagination}
+        rowKey="key"
+        size="small"
+        bordered
+        scroll={{ x: "max-content" }}
+        columns={[
+          {
+            title: "Personnel",
+            key: "personnel",
+            fixed: "left",
+            width: 190,
+            render: (_, row) => (
+              <div className="dashboard-personnel-cell">
+                <Avatar
+                  size={26}
+                  style={{ background: colorFromName(row.employeeName) }}
                 >
-                  {days.toFixed(1)}d
-                </span>
-                <div className="personnel-avg-days-track">
-                  <span style={{ width: `${pct}%`, background: color }} />
+                  {initials(row.employeeName)}
+                </Avatar>
+                <div>
+                  <Text strong>{row.employeeName}</Text>
+                  <Text type="secondary">{row.division}</Text>
                 </div>
               </div>
-            );
+            ),
           },
-        },
-      ]}
-    />
+          {
+            title: "Current",
+            dataIndex: "current",
+            key: "current",
+            align: "center",
+            fixed: "left",
+            width: 82,
+            render: (value) => (
+              <Badge
+                count={formatNumber(value)}
+                overflowCount={Number.MAX_SAFE_INTEGER}
+                style={{ backgroundColor: getRiskColor(value) }}
+              />
+            ),
+            sorter: (a, b) => toNumber(a.current) - toNumber(b.current),
+          },
+          {
+            title: "Previous",
+            dataIndex: "previous",
+            key: "previous",
+            align: "center",
+            fixed: "left",
+            width: 84,
+            render: (value) => formatNumber(value),
+            sorter: (a, b) => toNumber(a.previous) - toNumber(b.previous),
+          },
+          {
+            title: "Trend",
+            key: "trend",
+            fixed: "left",
+            width: 92,
+            render: (_, row) => (
+              <ChangeTag current={row.current} previous={row.previous} />
+            ),
+          },
+          ...dateColumns,
+          {
+            title: "Avg Days",
+            dataIndex: "averageDays",
+            key: "averageDays",
+            align: "center",
+            width: 96,
+            sorter: (a, b) => toNumber(a.averageDays) - toNumber(b.averageDays),
+            render: (value) => {
+              const days = toNumber(value);
+              const color =
+                days <= 7 ? "#10b981" : days <= 30 ? "#f59e0b" : "#e11d48";
+              const bg =
+                days <= 7
+                  ? "rgba(16,185,129,0.12)"
+                  : days <= 30
+                    ? "rgba(245,158,11,0.12)"
+                    : "rgba(225,29,72,0.12)";
+              const pct = Math.min(100, (days / 60) * 100);
+              return (
+                <div className="personnel-avg-days-cell">
+                  <span
+                    className="personnel-avg-days-value"
+                    style={{ color, background: bg }}
+                  >
+                    {days.toFixed(1)}d
+                  </span>
+                  <div className="personnel-avg-days-track">
+                    <span style={{ width: `${pct}%`, background: color }} />
+                  </div>
+                </div>
+              );
+            },
+          },
+        ]}
+      />
+    </div>
   );
 }
 
@@ -1089,7 +1098,7 @@ function buildPendingPersonnelCsvRows(rows) {
       ...Object.fromEntries(
         dateKeys.map((dateKey) => [
           `Pending ${formatTrendDate(new Date(dateKey))}`,
-          historyMap.get(dateKey) ?? "",
+          historyMap.get(dateKey) ?? 0,
         ]),
       ),
     };
@@ -1180,7 +1189,7 @@ function PendingPersonnelModal({ data, open, onClose }) {
       footer={<Button onClick={onClose}>Close</Button>}
       width={1600}
       className="pending-personnel-modal responsive-data-modal"
-      destroyOnClose
+      destroyOnHidden
     >
       <div className="pending-personnel-toolbar">
         <Input.Search
@@ -1866,119 +1875,78 @@ function TrendLineChart({ data }) {
   );
 }
 
-const SETUP_SLIDES = [
-  "Consolidates IIS transaction records into section-level monitoring views.",
-  "Highlights pending workloads, upload windows, trends, and average processing days.",
-  "Connects personnel records with transaction receivers for accountability checks.",
-  "Keeps dashboard data cached so refreshes can continue the active setup.",
-];
-
-function DashboardLoadingPanel({ activeStep, progress, publicMode, error, onRetry, onLogout, setupStatus, elapsedMs }) {
-  const currentStep = DASHBOARD_LOAD_STEPS[Math.min(activeStep, DASHBOARD_LOAD_STEPS.length - 1)];
-  const [slideIndex, setSlideIndex] = useState(0);
-  const startupLabel = publicMode ? "Public dashboard" : "Admin dashboard startup";
-  const startupTitle = publicMode ? "Loading Public IIS Dashboard" : "Preparing IIS Transaction Dashboard";
-  const expectedTotal = toNumber(setupStatus?.expectedTransactions) + toNumber(setupStatus?.expectedPersonnel);
-  const loadedTotal = toNumber(setupStatus?.loadedTransactions) + toNumber(setupStatus?.loadedPersonnel);
-  const dataCountLabel = expectedTotal > 0
-    ? `${formatNumber(loadedTotal)} / ${formatNumber(expectedTotal)} records`
-    : loadedTotal > 0
-      ? `${formatNumber(loadedTotal)} records loaded`
-      : "Preparing record count";
-
-  useEffect(() => {
-    const intervalId = window.setInterval(() => {
-      setSlideIndex((current) => (current + 1) % SETUP_SLIDES.length);
-    }, 4200);
-    return () => window.clearInterval(intervalId);
-  }, []);
-
+function DashboardSkeleton({ progress = 0, publicMode = false, error, onRetry, onLogout }) {
   return (
-    <div className="dashboard-loading-shell">
-      <motion.div
-        className="dashboard-loading-panel"
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.28 }}
-      >
-        <div className="dashboard-loading-header">
-          <div>
-            <Text className="dashboard-title-eyebrow">
-              {startupLabel}
-            </Text>
-            <h1>{startupTitle}</h1>
-            <Text type="secondary">{setupStatus?.process || currentStep.detail}</Text>
-          </div>
-          <Progress
-            type="circle"
-            percent={progress}
-            format={() => <DatabaseOutlined />}
-            size={86}
-            strokeColor="#1677ff"
-            trailColor="rgba(15, 23, 42, 0.08)"
-          />
-        </div>
-        <div className="dashboard-loading-metrics">
-          <div>
-            <span>Process running</span>
-            <strong>{setupStatus?.process || currentStep.title}</strong>
-          </div>
-          <div>
-            <span>Data loading</span>
-            <strong>{dataCountLabel}</strong>
-          </div>
-          <div>
-            <span>Elapsed time</span>
-            <strong>{formatElapsed(elapsedMs)}</strong>
-          </div>
-        </div>
-        <div className="dashboard-loading-slide" aria-live="polite">
-          <AnimatePresence mode="wait">
-            <motion.span
-              key={slideIndex}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.28 }}
-            >
-              {SETUP_SLIDES[slideIndex]}
-            </motion.span>
-          </AnimatePresence>
-        </div>
-        <div className="dashboard-loading-steps">
-          {DASHBOARD_LOAD_STEPS.map((step, index) => {
-            const status = index < activeStep ? "done" : index === activeStep ? "active" : "waiting";
-            return (
-              <div className={`dashboard-loading-step is-${status}`} key={step.key}>
-                <span>{index + 1}</span>
-                <div>
-                  <strong>{step.title}</strong>
-                  <Text type="secondary">{step.detail}</Text>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        {error ? (
-          <Alert
-            type="error"
-            showIcon
-            message="Dashboard startup did not complete"
-            description={error}
-            action={<Button size="small" onClick={onRetry}>Retry</Button>}
-          />
-        ) : null}
-        {!publicMode && (
-          <div className="dashboard-loading-actions">
-            <Button type="primary" icon={<LogoutOutlined />} onClick={onLogout} danger>
-              Log out
-            </Button>
-          </div>
-        )}
-      </motion.div>
+    <div className="dashboard-onepage dashboard-skeleton" aria-busy="true" aria-live="polite">
+      <Progress
+        percent={Math.min(100, Math.max(0, Math.round(progress)))}
+        showInfo={false}
+        size="small"
+        strokeColor="#1677ff"
+        status={error ? "exception" : "active"}
+        style={{ marginBottom: 12 }}
+      />
+      {error ? (
+        <Alert
+          type="error"
+          showIcon
+          message="Could not load the dashboard"
+          description={error}
+          style={{ marginBottom: 16 }}
+          action={
+            <Space>
+              <Button size="small" onClick={onRetry}>Retry</Button>
+              {!publicMode && onLogout ? (
+                <Button size="small" danger icon={<LogoutOutlined />} onClick={onLogout}>
+                  Log out
+                </Button>
+              ) : null}
+            </Space>
+          }
+        />
+      ) : null}
+      <Card className="dashboard-title-card" style={{ marginBottom: 16 }}>
+        <Skeleton active title={{ width: 280 }} paragraph={{ rows: 1, width: [180] }} />
+      </Card>
+      <Text type="secondary" className="dashboard-skeleton-label">
+        <DatabaseOutlined /> Loading summary cards…
+      </Text>
+      <Row gutter={[12, 12]} style={{ marginTop: 6, marginBottom: 16 }}>
+        {[1, 2, 3, 4].map((key) => (
+          <Col xs={12} sm={12} md={6} key={key}>
+            <Card size="small">
+              <Skeleton active title={{ width: 90 }} paragraph={{ rows: 2, width: ["60%", "40%"] }} />
+            </Card>
+          </Col>
+        ))}
+      </Row>
+      <Text type="secondary" className="dashboard-skeleton-label">
+        <BarChartOutlined /> Loading charts &amp; trends…
+      </Text>
+      <Row gutter={[12, 12]} style={{ marginTop: 6, marginBottom: 16 }}>
+        <Col xs={24} lg={14}>
+          <Card>
+            <Skeleton.Node active style={{ width: "100%", height: 260 }}>
+              <BarChartOutlined style={{ fontSize: 40, color: "#bfbfbf" }} />
+            </Skeleton.Node>
+          </Card>
+        </Col>
+        <Col xs={24} lg={10}>
+          <Card>
+            <Skeleton active paragraph={{ rows: 6 }} />
+          </Card>
+        </Col>
+      </Row>
+      <Text type="secondary" className="dashboard-skeleton-label">
+        <TeamOutlined /> Loading top pending personnel…
+      </Text>
+      <Card style={{ marginTop: 6 }}>
+        <Skeleton active title={{ width: 220 }} paragraph={{ rows: 8 }} />
+      </Card>
     </div>
   );
 }
+
 
 export default function DashboardPage({ publicMode = false }) {
   const navigate = useNavigate();
@@ -2022,9 +1990,6 @@ export default function DashboardPage({ publicMode = false }) {
   const [loading, setLoading] = useState(!cachedDashboard);
   const [startupLoading, setStartupLoading] = useState(!cachedDashboard);
   const [loadProgress, setLoadProgress] = useState(cachedDashboard ? 100 : 8);
-  const [loadStep, setLoadStep] = useState(cachedDashboard ? DASHBOARD_LOAD_STEPS.length - 1 : 0);
-  const [setupStatus, setSetupStatus] = useState(() => loadDashboardSetupState() || null);
-  const [elapsedNow, setElapsedNow] = useState(() => Date.now());
   const [error, setError] = useState("");
   const [detail, setDetail] = useState(null);
   const [chartModal, setChartModal] = useState(null);
@@ -2036,22 +2001,13 @@ export default function DashboardPage({ publicMode = false }) {
     section: "all",
     risk: "all",
   });
+  // Progressive reveal: paint KPI cards first (stage 0), then charts (stage 1),
+  // then the heavier bottom components (stage 2) on subsequent frames so the
+  // page becomes interactive sooner instead of committing everything at once.
+  const [revealStage, setRevealStage] = useState(cachedDashboard ? 2 : 0);
 
   const setFilter = (key, value) =>
     setFilters((current) => ({ ...current, [key]: value }));
-
-  const advanceStartup = useCallback((step, progress) => {
-    setLoadStep((current) => Math.max(current, step));
-    setLoadProgress((current) => Math.max(current, progress));
-  }, []);
-
-  const applySetupStatus = useCallback((status = {}) => {
-    if (!status || publicMode) return;
-    setSetupStatus(status);
-    saveDashboardSetupState(status);
-    setLoadStep((current) => Math.max(current, stepFromSetupStatus(status)));
-    setLoadProgress((current) => Math.max(current, progressFromSetupStatus(status)));
-  }, [publicMode]);
 
   const loadDashboard = useCallback(
     async ({ forceRefresh = false, silent = false } = {}) => {
@@ -2061,9 +2017,7 @@ export default function DashboardPage({ publicMode = false }) {
       const hasCache = Boolean(_dashboardCache[modeKey]);
       if (!forceRefresh && hasFreshDashboardCache(publicMode)) {
         setDashboardData(_dashboardCache[modeKey]);
-        clearDashboardSetupState();
         setStartupLoading(false);
-        setLoadStep(DASHBOARD_LOAD_STEPS.length - 1);
         setLoadProgress(100);
         setLoading(false);
         return;
@@ -2075,20 +2029,6 @@ export default function DashboardPage({ publicMode = false }) {
       }
 
       setError("");
-      if (!publicMode && !silent && startupLoading) {
-        const persisted = loadDashboardSetupState();
-        if (persisted?.running || persisted?.startedAt) {
-          applySetupStatus(persisted);
-        } else {
-          applySetupStatus({
-            running: true,
-            process: 'Starting admin dashboard data setup',
-            step: 'starting',
-            startedAt: Date.now(),
-          });
-        }
-      }
-      if (!silent && startupLoading) advanceStartup(1, 34);
       try {
         if (!_dashboardRequest[modeKey] || forceRefresh) {
           _dashboardRequest[modeKey] = publicMode
@@ -2101,7 +2041,6 @@ export default function DashboardPage({ publicMode = false }) {
         }
 
         if (publicMode) {
-          if (!silent && startupLoading) advanceStartup(2, 68);
           const publicResult = await _dashboardRequest[modeKey];
           const publicData = publicResult.data.data || {};
           const nextData = {
@@ -2114,7 +2053,6 @@ export default function DashboardPage({ publicMode = false }) {
           };
 
           if (runId !== dashboardRunRef.current) return;
-          if (!silent && startupLoading) advanceStartup(3, 92);
           saveSessionDashboardCache(nextData, publicMode);
           setDashboardData(nextData);
           setLoadProgress(100);
@@ -2122,7 +2060,6 @@ export default function DashboardPage({ publicMode = false }) {
           return;
         }
 
-        if (!silent && startupLoading) advanceStartup(2, 68);
         const dashboardResult = await _dashboardRequest[modeKey];
         const privateData = dashboardResult.data || {};
         const nextData = {
@@ -2135,10 +2072,7 @@ export default function DashboardPage({ publicMode = false }) {
         };
 
         if (runId !== dashboardRunRef.current) return;
-        if (!silent && startupLoading) advanceStartup(3, 92);
         saveSessionDashboardCache(nextData, publicMode);
-        clearDashboardSetupState();
-        clearDashboardSetupState();
         setDashboardData(nextData);
         setLoadProgress(100);
         setStartupLoading(false);
@@ -2159,7 +2093,7 @@ export default function DashboardPage({ publicMode = false }) {
         if (!silent) setLoading(false);
       }
     },
-    [advanceStartup, applySetupStatus, messageApi, publicMode, startupLoading],
+    [messageApi, publicMode],
   );
 
   useEffect(() => {
@@ -2178,29 +2112,18 @@ export default function DashboardPage({ publicMode = false }) {
     return () => window.clearInterval(intervalId);
   }, [error, loading, startupLoading]);
 
+  // Stagger the heavy sections in after the cards paint.
   useEffect(() => {
-    if (publicMode || !startupLoading) return undefined;
-    let mounted = true;
-    const pollSetupStatus = async () => {
-      try {
-        const { data } = await dashboardApi.getSetupStatus();
-        if (mounted) applySetupStatus(data || {});
-      } catch {
-        // The primary dashboard request will surface the actual startup error.
-      }
-    };
-    pollSetupStatus();
-    const intervalId = window.setInterval(pollSetupStatus, 1200);
+    if (startupLoading) {
+      setRevealStage(0);
+      return undefined;
+    }
+    const t1 = window.setTimeout(() => setRevealStage((s) => Math.max(s, 1)), 80);
+    const t2 = window.setTimeout(() => setRevealStage((s) => Math.max(s, 2)), 240);
     return () => {
-      mounted = false;
-      window.clearInterval(intervalId);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
     };
-  }, [applySetupStatus, publicMode, startupLoading]);
-
-  useEffect(() => {
-    if (!startupLoading) return undefined;
-    const intervalId = window.setInterval(() => setElapsedNow(Date.now()), 1000);
-    return () => window.clearInterval(intervalId);
   }, [startupLoading]);
 
   useEffect(() => {
@@ -2256,7 +2179,7 @@ export default function DashboardPage({ publicMode = false }) {
     });
     const detailMap = new Map();
     rawMonitoringDetails.forEach((row) => {
-      const key = normalizeName(row.employeeName) || row.key;
+      const key = row.key || normalizeName(row.employeeName);
       if (!detailMap.has(key)) {
         detailMap.set(key, { ...row, key, history: [], current: 0, previous: 0 });
       }
@@ -2399,7 +2322,7 @@ export default function DashboardPage({ publicMode = false }) {
         }
       });
     });
-    const grandAverageHistory = [...historyDateMap.values()]
+    const grandAverageHistory = fillGrandAverageHistory([...historyDateMap.values()]
       .map((point) => {
         const employees = [...point.employees.values()];
         const pendingEmployees = employees.filter(
@@ -2427,9 +2350,9 @@ export default function DashboardPage({ publicMode = false }) {
           averageStatus: getAverageStatus(averageDays),
         };
       })
-      .sort((left, right) => new Date(right.date) - new Date(left.date));
+      .sort((left, right) => new Date(right.date) - new Date(left.date)));
     const currentGrandSnapshot = grandAverageHistory[0] || null;
-    const previousGrandSnapshot = grandAverageHistory[1] || null;
+    const previousGrandSnapshot = previousGrandAverageSnapshot(grandAverageHistory);
 
     const transactionSections = normalizedTransactionSections
       .filter(
@@ -2837,15 +2760,12 @@ export default function DashboardPage({ publicMode = false }) {
     return (
       <>
         {contextHolder}
-        <DashboardLoadingPanel
-          activeStep={loadStep}
+        <DashboardSkeleton
           progress={loadProgress}
           publicMode={publicMode}
           error={error}
           onRetry={() => loadDashboard({ forceRefresh: true })}
           onLogout={logout}
-          setupStatus={setupStatus}
-          elapsedMs={(setupStatus?.startedAt ? elapsedNow - new Date(setupStatus.startedAt).getTime() : 0)}
         />
       </>
     );
@@ -3057,6 +2977,14 @@ export default function DashboardPage({ publicMode = false }) {
           ))}
         </div>
 
+        {revealStage < 1 ? (
+          <Card className="dashboard-card" style={{ marginBottom: 16 }}>
+            <Text type="secondary" className="dashboard-skeleton-label">
+              <BarChartOutlined /> Loading charts &amp; trends…
+            </Text>
+            <Skeleton active paragraph={{ rows: 8 }} />
+          </Card>
+        ) : (
         <div className="dashboard-analysis-grid" data-dashboard-tour="charts">
           <Card
             className="dashboard-card dashboard-chart-card compact-chart-card dashboard-latest-section-card"
@@ -3244,11 +3172,23 @@ export default function DashboardPage({ publicMode = false }) {
             {loading && !analytics.monitoringDetails.length ? (
               <Skeleton active paragraph={{ rows: 5 }} />
             ) : (
-              <PendingPersonnelTable data={analytics.monitoringDetails} />
+              <PendingPersonnelTable
+                data={analytics.monitoringDetails}
+                loading={loading}
+              />
             )}
           </Card>
         </div>
+        )}
 
+        {revealStage < 2 ? (
+          <Card className="dashboard-card">
+            <Text type="secondary" className="dashboard-skeleton-label">
+              <SafetyCertificateOutlined /> Loading distribution &amp; insights…
+            </Text>
+            <Skeleton active paragraph={{ rows: 4 }} />
+          </Card>
+        ) : (
         <div className="dashboard-bottom-row">
           <Card
             className="dashboard-card compact-chart-card dashboard-risk-card"
@@ -3303,6 +3243,7 @@ export default function DashboardPage({ publicMode = false }) {
             )}
           </Card>
         </div>
+        )}
       </div>
 
       <PendingPersonnelModal
@@ -3559,7 +3500,7 @@ export default function DashboardPage({ publicMode = false }) {
         footer={<Button onClick={() => setChartModal(null)}>Close</Button>}
         width={1100}
         className="chart-detail-modal"
-        destroyOnClose
+        destroyOnHidden
       >
         {chartModal === "sectionCount" && (
           <div>

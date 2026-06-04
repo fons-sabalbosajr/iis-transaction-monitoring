@@ -23,6 +23,27 @@ export const protect = async (req, res, next) => {
   }
 };
 
+export const optionalProtect = async (req, _res, next) => {
+  try {
+    const token = req.cookies?.embr3_session;
+
+    if (!token) {
+      return next();
+    }
+
+    const decoded = verifyAuthToken(token);
+    const user = await User.findById(decoded.sub).select('_id name email role accessPolicy preferences emailVerified lastLoginAt createdAt');
+
+    if (user) {
+      req.user = user;
+    }
+
+    return next();
+  } catch (_error) {
+    return next();
+  }
+};
+
 export const requireAdmin = (req, res, next) => {
   if (!['admin', 'developer'].includes(req.user?.role)) {
     return res.status(403).json({ message: 'Admin access required.' });

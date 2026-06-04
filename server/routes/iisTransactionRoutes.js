@@ -3,6 +3,7 @@ import {
  clearTransactions,
  createRawTransaction,
  deleteRawTransaction,
+ getEmployeeProfile,
  getMonitoringSource,
  getRawTransactions,
  getReceiverGroups,
@@ -47,6 +48,7 @@ router.use(protect);
 router.get('/source-config', getMonitoringSource);
 router.put('/source-config', requireTransactionAccess('delete'), updateMonitoringSource);
 router.get('/monitoring-summary', getTransactionMonitoringSummary);
+router.get('/employee-profile', blockGuestRawTransactions, getEmployeeProfile);
 router.get('/receiver-groups', getReceiverGroups);
 router.get('/raw', blockGuestRawTransactions, requireTransactionAccess('view'), getRawTransactions);
 router.post('/raw', requireTransactionAccess('edit'), createRawTransaction);
