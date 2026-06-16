@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Log } from '../models/Log.js';
 import { User } from '../models/User.js';
+import IisDataApi from '../models/IisDataApi.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import IISTransaction from '../models/IISTransaction.js';
 import SystemConfig from '../models/SystemConfig.js';
@@ -24,6 +25,10 @@ const BACKUP_COLLECTIONS = {
   iisTransactions: {
     label: 'iisData',
     load: () => IISTransaction.find().lean()
+  },
+  iisDataApi: {
+    label: 'iis_data_api',
+    load: () => IisDataApi.find().lean()
   },
   systemConfigs: {
     label: 'systemConfigs',

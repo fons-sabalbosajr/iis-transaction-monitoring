@@ -339,8 +339,7 @@ export default function TransactionUploadModal({ open, onClose }) {
                 { title: 'Type', dataIndex: 'employeeType', width: 90, render: (value) => <Tag style={{ fontSize: 10 }}>{value || '-'}</Tag> },
                 { title: 'Division', dataIndex: 'division', width: 90, render: (value) => <Text style={{ fontSize: 11 }}>{value || '-'}</Text> },
                 { title: 'Section', dataIndex: 'section', width: 100, render: (value) => <Text style={{ fontSize: 11 }}>{value || '-'}</Text> },
-                { title: 'Latest Pending', dataIndex: 'latestPendingCount', width: 120, render: (value) => <Text strong>{value ?? 0}</Text> },
-                { title: 'Avg. Days', dataIndex: 'averageDaysFromLastActed', width: 100, render: (value) => <Text>{Number(value || 0).toFixed(1)}</Text> }
+                { title: 'Latest Pending', dataIndex: 'latestPendingCount', width: 120, render: (value) => <Text strong>{value ?? 0}</Text> }
               ]}
             />
           )}

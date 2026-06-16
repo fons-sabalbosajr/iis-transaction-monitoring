@@ -192,7 +192,6 @@ export default function ResignedEmployeesTable({ rows = [], loading = false, onV
                 Section: employee.section || '',
                 // _summary comes from IISTransactionsPage; _mon comes from TableManagerPage (Monitoring)
                 'Pending IIS': employee._summary?.pendingCount ?? employee._mon?.latestPendingCount ?? '',
-                'Avg. Days (Last Acted)': employee._summary?.avgDays ?? employee._mon?.averageDaysFromLastActed ?? '',
               })),
               'resigned-employees.csv'
             )}

@@ -70,6 +70,62 @@ import {
 
 const { Title, Text } = Typography;
 
+const formatBytes = (value = 0) => {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+const collectSnapshotDateKeys = (rows = []) => {
+  const keys = new Set();
+  rows.forEach((row) => {
+    const date = row?.summary_date || row?.summaryDate || row?.created_at;
+    const parsed = date ? new Date(date) : null;
+    if (parsed && !Number.isNaN(parsed.getTime())) keys.add(parsed.toISOString().slice(0, 10));
+  });
+  return [...keys].sort();
+};
+
+const findJsonUploadConflicts = (incomingFiles, fileDetails = [], intent = {}) => {
+  const targetFileName = String(intent.targetFileName || "").trim();
+  const conflicts = [];
+  incomingFiles.forEach((file) => {
+    const sameName = fileDetails.find((item) => item.fileName === file.fileName);
+    if (sameName && sameName.fileName !== targetFileName) {
+      conflicts.push({ type: "file-name", fileName: file.fileName, existingFile: sameName.fileName });
+    }
+    fileDetails.forEach((existingFile) => {
+      if (existingFile.fileName === targetFileName) return;
+      const overlappingDates = file.snapshotDateKeys.filter((dateKey) => (existingFile.snapshotDateKeys || []).includes(dateKey));
+      if (overlappingDates.length > 0) {
+        conflicts.push({
+          type: "snapshot-date",
+          fileName: file.fileName,
+          existingFile: existingFile.fileName,
+          dates: overlappingDates,
+        });
+      }
+    });
+  });
+  return conflicts;
+};
+
+const conflictMessage = (conflicts = []) => conflicts.map((conflict) => {
+  if (conflict.type === "file-name") {
+    return `File name conflict: ${conflict.fileName} already exists.`;
+  }
+  return `Date conflict: ${conflict.fileName} overlaps ${conflict.existingFile} on ${conflict.dates.join(", ")}.`;
+}).join("\n");
+
+const buildConflictRows = (conflicts = []) => conflicts.map((conflict, index) => ({
+  key: `${conflict.type}-${conflict.fileName}-${conflict.existingFile || index}`,
+  type: conflict.type,
+  fileName: conflict.fileName,
+  existingFile: conflict.existingFile || "—",
+  dates: conflict.dates || [],
+}));
+
 const initials = (name = "") =>
   name
     .split(" ")
@@ -307,12 +363,20 @@ function SystemStatusTab() {
     label: "Excel Uploading",
   });
   const [sourceSaving, setSourceSaving] = useState(false);
+  const [jsonInfo, setJsonInfo] = useState(null);
+  const [jsonUploadLoading, setJsonUploadLoading] = useState(false);
+  const jsonUploadInputRef = useRef(null);
+  const [jsonUploadIntent, setJsonUploadIntent] = useState({ mode: "add", targetFileName: "" });
+  const [jsonUploadPreview, setJsonUploadPreview] = useState(null);
+  const [jsonFilePreview, setJsonFilePreview] = useState(null);
+  const [jsonFilePreviewLoading, setJsonFilePreviewLoading] = useState(false);
   const [backupOptions, setBackupOptions] = useState({
     collections: [
       "users",
       "logs",
       "iisPersonnel",
       "iisTransactions",
+      "iisDataApi",
       "systemConfigs",
     ],
     logLimit: 5000,
@@ -322,6 +386,7 @@ function SystemStatusTab() {
     { label: "App Logs", value: "logs" },
     { label: "IIS Personnel", value: "iisPersonnel" },
     { label: "IIS Transactions", value: "iisTransactions" },
+    { label: "IIS Data API Backup", value: "iisDataApi" },
     { label: "System Configs", value: "systemConfigs" },
   ];
   const allBackupCollectionKeys = backupCollections.map(
@@ -332,6 +397,17 @@ function SystemStatusTab() {
     selectedBackupCount === backupCollections.length;
   const someBackupCollectionsSelected =
     selectedBackupCount > 0 && !allBackupCollectionsSelected;
+
+  const loadJsonInfo = useCallback(async () => {
+    try {
+      const res = await transactionApi.getJsonSourceInfo();
+      setJsonInfo(res.data || null);
+      return res.data || null;
+    } catch {
+      setJsonInfo(null);
+      return null;
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -346,12 +422,13 @@ function SystemStatusTab() {
       setSourceConfig(
         sourceRes.data || { mode: "excel", label: "Excel Uploading" },
       );
+      await loadJsonInfo();
     } catch (e) {
       Swal.fire("Error", getApiMessage(e), "error");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadJsonInfo]);
 
   useEffect(() => {
     load();
@@ -449,6 +526,118 @@ function SystemStatusTab() {
     }
   };
 
+  const openJsonFilePicker = (mode = "add", targetFileName = "") => {
+    setJsonUploadIntent({ mode, targetFileName });
+    jsonUploadInputRef.current?.click();
+  };
+
+  const closeJsonUploadPreview = () => {
+    if (jsonUploadLoading) return;
+    setJsonUploadPreview(null);
+    setJsonUploadIntent({ mode: "add", targetFileName: "" });
+  };
+
+  const submitJsonUpload = async ({ files, conflicts, mode, targetFileName }) => {
+    setJsonUploadLoading(true);
+    try {
+      const payloadFiles = files.map(({ fileName, rows }) => ({ fileName, rows }));
+      const { data } = await transactionApi.uploadJsonSourceFiles(payloadFiles, {
+        replaceFileName: mode === "replace" ? targetFileName : "",
+        allowDateOverwrite: conflicts.length > 0,
+      });
+      setJsonInfo(data.sourceInfo || null);
+      setJsonUploadPreview(null);
+      setJsonUploadIntent({ mode: "add", targetFileName: "" });
+      Swal.fire(
+        "Uploaded",
+        `${(data.savedFiles || []).length} JSON file(s) ${mode === "replace" ? "replaced" : "were added to"} the Override DB Connection source.`,
+        "success",
+      );
+    } catch (error) {
+      Swal.fire("Error", getApiMessage(error, error.message), "error");
+    } finally {
+      setJsonUploadLoading(false);
+    }
+  };
+
+  const handleJsonFileUpload = async (event) => {
+    const selectedFiles = Array.from(event.target.files || []);
+    event.target.value = "";
+    if (selectedFiles.length === 0) return;
+
+    if (jsonUploadIntent.mode === "replace" && selectedFiles.length !== 1) {
+      Swal.fire("Error", "Replacing a JSON snapshot requires exactly one file.", "error");
+      return;
+    }
+
+    setJsonUploadLoading(true);
+    try {
+      const files = await Promise.all(
+        selectedFiles.map(async (file) => {
+          const rawText = await file.text();
+          let rows;
+          try {
+            rows = JSON.parse(rawText);
+          } catch {
+            throw new Error(`${file.name} is not valid JSON.`);
+          }
+          if (!Array.isArray(rows)) {
+            throw new Error(`${file.name} must contain a JSON array.`);
+          }
+          return { fileName: file.name, rows, snapshotDateKeys: collectSnapshotDateKeys(rows) };
+        }),
+      );
+
+      const localConflicts = findJsonUploadConflicts(files, jsonInfo?.fileDetails || [], jsonUploadIntent);
+      setJsonUploadPreview({
+        files,
+        conflicts: localConflicts,
+        mode: jsonUploadIntent.mode,
+        targetFileName: jsonUploadIntent.targetFileName,
+      });
+    } catch (error) {
+      Swal.fire("Error", getApiMessage(error, error.message), "error");
+    } finally {
+      setJsonUploadLoading(false);
+    }
+  };
+
+  const handleDeleteJsonFile = async (fileName) => {
+    try {
+      const { data } = await transactionApi.deleteJsonSourceFile(fileName);
+      setJsonInfo(data.sourceInfo || null);
+      Swal.fire("Deleted", `${data.deletedFile} was removed from the JSON source.`, "success");
+    } catch (error) {
+      Swal.fire("Error", getApiMessage(error), "error");
+    }
+  };
+
+  const handleDownloadJsonFile = async (fileName) => {
+    try {
+      const res = await transactionApi.downloadJsonSourceFile(fileName);
+      const url = URL.createObjectURL(res.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      Swal.fire("Error", getApiMessage(error), "error");
+    }
+  };
+
+  const handleOpenJsonFilePreview = async (fileName) => {
+    setJsonFilePreviewLoading(true);
+    try {
+      const { data } = await transactionApi.getJsonSourceFilePreview(fileName, 12);
+      setJsonFilePreview(data || null);
+    } catch (error) {
+      Swal.fire("Error", getApiMessage(error), "error");
+    } finally {
+      setJsonFilePreviewLoading(false);
+    }
+  };
+
   return (
     <Flex vertical gap={12} style={{ width: "100%" }}>
       <div
@@ -510,21 +699,32 @@ function SystemStatusTab() {
               value={sourceConfig.mode || "excel"}
               loading={sourceSaving}
               disabled={sourceSaving}
-              style={{ width: 240 }}
+              style={{ width: 260 }}
               onChange={saveSourceMode}
               options={[
                 { value: "excel", label: "Stored Monitoring Data" },
                 { value: "iis", label: "IIS Transaction Monitoring" },
+                { value: "json", label: "Override DB Connection (JSON)" },
               ]}
             />
-            <Tag color={sourceConfig.mode === "iis" ? "processing" : "success"}>
+            <Tag
+              color={
+                sourceConfig.mode === "iis"
+                  ? "processing"
+                  : sourceConfig.mode === "json"
+                    ? "purple"
+                    : "success"
+              }
+            >
               {sourceConfig.label || "Excel Uploading"}
             </Tag>
           </Space>
           <Text type="secondary" style={{ fontSize: 11 }}>
             {sourceConfig.mode === "iis"
               ? "Upload controls are disabled. Latest transaction data is fetched from IIS Transaction Monitoring."
-              : "The dashboard uses stored monitoring summaries and transaction records."}
+              : sourceConfig.mode === "json"
+                ? "Upload controls and the Transactions submenu are disabled. The dashboard and IIS Data Management are loaded from the merged JSON files."
+                : "The dashboard uses stored monitoring summaries and transaction records."}
           </Text>
           {sourceConfig.updatedAt && (
             <Text type="secondary" style={{ fontSize: 10 }}>
@@ -534,6 +734,363 @@ function SystemStatusTab() {
           )}
         </Flex>
       </Card>
+      <Card
+        size="small"
+        title={
+          <Space size={6}>
+            <HddOutlined />
+            <Text style={{ fontSize: 12 }}>Override DB Connection</Text>
+          </Space>
+        }
+        className="developer-override-card"
+        extra={
+          <Tag color={sourceConfig.mode === "json" ? "purple" : "default"}>
+            {sourceConfig.mode === "json" ? "Active" : "Inactive"}
+          </Tag>
+        }
+      >
+        <Flex vertical gap={10} style={{ width: "100%" }}>
+          <input
+            ref={jsonUploadInputRef}
+            type="file"
+            accept=".json,application/json"
+            multiple
+            style={{ display: "none" }}
+            onChange={handleJsonFileUpload}
+          />
+          <Text type="secondary" style={{ fontSize: 11 }}>
+            Loads the merged inbox-summary JSON files in{" "}
+            <Text code style={{ fontSize: 10 }}>
+              server/data
+            </Text>{" "}
+            as the active data source. Past stored data is retained and restored
+            when you switch back.
+          </Text>
+          {jsonInfo ? (
+            <>
+              <Descriptions
+                size="small"
+                column={{ xs: 1, sm: 2 }}
+                bordered
+                styles={{ label: { fontSize: 11 }, content: { fontSize: 11 } }}
+              >
+                <Descriptions.Item label="Merged Files">
+                  {(jsonInfo.files || []).length
+                    ? jsonInfo.files.join(", ")
+                    : "—"}
+                </Descriptions.Item>
+                <Descriptions.Item label="Records">
+                  {(jsonInfo.recordCount ?? 0).toLocaleString()}
+                </Descriptions.Item>
+                <Descriptions.Item label="Personnel">
+                  {(jsonInfo.employeeCount ?? 0).toLocaleString()}
+                </Descriptions.Item>
+                <Descriptions.Item label="Total Pending">
+                  {(jsonInfo.totalPending ?? 0).toLocaleString()}
+                </Descriptions.Item>
+                <Descriptions.Item label="Mongo Backup">
+                  {jsonInfo.backup?.collection || "iis_data_api"}
+                </Descriptions.Item>
+                <Descriptions.Item label="Backed Up Rows">
+                  {(jsonInfo.backup?.synced ?? 0).toLocaleString()}
+                </Descriptions.Item>
+                <Descriptions.Item label="Snapshot Dates" span={2}>
+                  {(jsonInfo.snapshotDates || []).length
+                    ? jsonInfo.snapshotDates
+                        .map((snapshot) => snapshot.label)
+                        .join("  •  ")
+                    : "—"}
+                </Descriptions.Item>
+                <Descriptions.Item label="Last Backup Sync" span={2}>
+                  {jsonInfo.backup?.syncedAt
+                    ? new Date(jsonInfo.backup.syncedAt).toLocaleString()
+                    : (jsonInfo.backup?.error || "—")}
+                </Descriptions.Item>
+              </Descriptions>
+              <Table
+                size="small"
+                pagination={false}
+                rowKey="fileName"
+                dataSource={jsonInfo.fileDetails || []}
+                scroll={{ x: 780 }}
+                style={{ fontSize: 11 }}
+                columns={[
+                  {
+                    title: "Snapshot File",
+                    key: "fileName",
+                    width: 220,
+                    render: (_, row) => (
+                      <Space size={6} wrap>
+                        <Text style={{ fontSize: 11 }}>{row.fileName}</Text>
+                        {row.isProtectedSeed ? (
+                          <Tag color="gold" style={{ fontSize: 10, marginInlineEnd: 0 }}>Protected Seed</Tag>
+                        ) : (
+                          <Tag color="blue" style={{ fontSize: 10, marginInlineEnd: 0 }}>Uploaded</Tag>
+                        )}
+                      </Space>
+                    ),
+                  },
+                  {
+                    title: "Rows",
+                    dataIndex: "rowCount",
+                    key: "rowCount",
+                    width: 90,
+                    align: "right",
+                    render: (value) => <Text style={{ fontSize: 11 }}>{(value ?? 0).toLocaleString()}</Text>,
+                  },
+                  {
+                    title: "Snapshot Dates",
+                    key: "snapshotDates",
+                    render: (_, row) => <Text style={{ fontSize: 11 }}>{(row.snapshotDates || []).length
+                      ? row.snapshotDates.map((entry) => entry.label).join(" • ")
+                      : "—"}</Text>,
+                  },
+                  {
+                    title: "Size",
+                    dataIndex: "sizeBytes",
+                    key: "sizeBytes",
+                    width: 90,
+                    align: "right",
+                    render: (value) => <Text style={{ fontSize: 11 }}>{formatBytes(value)}</Text>,
+                  },
+                  {
+                    title: "Updated",
+                    dataIndex: "modifiedAt",
+                    key: "modifiedAt",
+                    width: 160,
+                    render: (value) => <Text style={{ fontSize: 11 }}>{value ? new Date(value).toLocaleString() : "—"}</Text>,
+                  },
+                  {
+                    title: "Actions",
+                    key: "actions",
+                    width: 240,
+                    render: (_, row) => (
+                      <Space size={6} wrap>
+                        <Button
+                          size="small"
+                          style={{ fontSize: 11, paddingInline: 8 }}
+                          icon={<FileTextOutlined />}
+                          loading={jsonFilePreviewLoading && jsonFilePreview?.file?.fileName === row.fileName}
+                          onClick={() => handleOpenJsonFilePreview(row.fileName)}
+                        >
+                          View
+                        </Button>
+                        <Button
+                          size="small"
+                          style={{ fontSize: 11, paddingInline: 8 }}
+                          icon={<DownloadOutlined />}
+                          onClick={() => handleDownloadJsonFile(row.fileName)}
+                        >
+                          Download
+                        </Button>
+                        <Button
+                          size="small"
+                          style={{ fontSize: 11, paddingInline: 8 }}
+                          icon={<EditOutlined />}
+                          disabled={row.isProtectedSeed}
+                          loading={jsonUploadLoading && jsonUploadIntent.targetFileName === row.fileName}
+                          onClick={() => openJsonFilePicker("replace", row.fileName)}
+                        >
+                          Replace
+                        </Button>
+                        <Popconfirm
+                          title="Delete JSON snapshot?"
+                          description={`Remove ${row.fileName} from the merged JSON source?`}
+                          okText="Delete"
+                          okButtonProps={{ danger: true }}
+                          disabled={row.isProtectedSeed}
+                          onConfirm={() => handleDeleteJsonFile(row.fileName)}
+                        >
+                          <Tooltip title={row.isProtectedSeed ? "Seed files are protected and cannot be deleted." : "Delete this uploaded snapshot file."}>
+                            <Button
+                              size="small"
+                              danger
+                              style={{ fontSize: 11, paddingInline: 8 }}
+                              disabled={row.isProtectedSeed}
+                              icon={<DeleteOutlined />}
+                            >
+                              Delete
+                            </Button>
+                          </Tooltip>
+                        </Popconfirm>
+                      </Space>
+                    ),
+                  },
+                ]}
+              />
+            </>
+          ) : (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              No JSON source files were found in the data folder.
+            </Text>
+          )}
+          <Space wrap>
+            <Button
+              size="small"
+              icon={<PlusOutlined />}
+              loading={jsonUploadLoading}
+              onClick={() => openJsonFilePicker("add")}
+            >
+              Upload JSON Files
+            </Button>
+            {sourceConfig.mode === "json" ? (
+              <Button
+                size="small"
+                danger
+                icon={<StopOutlined />}
+                loading={sourceSaving}
+                onClick={() => saveSourceMode("excel")}
+              >
+                Deactivate Override
+              </Button>
+            ) : (
+              <Button
+                size="small"
+                type="primary"
+                icon={<DatabaseOutlined />}
+                loading={sourceSaving}
+                disabled={!jsonInfo || !(jsonInfo.recordCount > 0)}
+                onClick={() => saveSourceMode("json")}
+              >
+                Activate JSON Source
+              </Button>
+            )}
+          </Space>
+        </Flex>
+      </Card>
+      <Modal
+        open={Boolean(jsonUploadPreview)}
+        title={jsonUploadPreview?.mode === "replace" ? "Preview JSON Snapshot Replacement" : "Preview JSON Snapshot Upload"}
+        onCancel={closeJsonUploadPreview}
+        destroyOnHidden
+        width={900}
+        footer={[
+          <Button key="cancel" onClick={closeJsonUploadPreview} disabled={jsonUploadLoading}>
+            Cancel
+          </Button>,
+          <Button
+            key="confirm"
+            type="primary"
+            loading={jsonUploadLoading}
+            onClick={() => jsonUploadPreview && submitJsonUpload(jsonUploadPreview)}
+          >
+            {jsonUploadPreview?.conflicts?.length ? "Confirm Overwrite" : "Confirm Upload"}
+          </Button>,
+        ]}
+      >
+        {jsonUploadPreview && (
+          <Flex vertical gap={12}>
+            <Alert
+              type={jsonUploadPreview.conflicts.length ? "warning" : "info"}
+              showIcon
+              message={jsonUploadPreview.mode === "replace"
+                ? `This will replace ${jsonUploadPreview.targetFileName}.`
+                : "These JSON snapshot files will be added to the Override DB Connection source."}
+              description={jsonUploadPreview.conflicts.length
+                ? "Detected overlapping snapshot dates or file names. Confirming will overwrite the existing snapshot coverage."
+                : "No duplicate snapshot dates were detected against the current file inventory."}
+            />
+            <Table
+              size="small"
+              pagination={false}
+              rowKey="fileName"
+              dataSource={jsonUploadPreview.files}
+              columns={[
+                {
+                  title: "Uploaded File",
+                  dataIndex: "fileName",
+                  key: "fileName",
+                },
+                {
+                  title: "Rows",
+                  key: "rows",
+                  width: 90,
+                  align: "right",
+                  render: (_, row) => (row.rows || []).length.toLocaleString(),
+                },
+                {
+                  title: "Detected Snapshot Dates",
+                  key: "snapshotDateKeys",
+                  render: (_, row) => row.snapshotDateKeys.length
+                    ? row.snapshotDateKeys.join(" • ")
+                    : "—",
+                },
+              ]}
+            />
+            {jsonUploadPreview.conflicts.length > 0 && (
+              <Table
+                size="small"
+                pagination={false}
+                rowKey="key"
+                dataSource={buildConflictRows(jsonUploadPreview.conflicts)}
+                columns={[
+                  {
+                    title: "Conflict Type",
+                    dataIndex: "type",
+                    key: "type",
+                    width: 130,
+                    render: (value) => value === "file-name" ? "File Name" : "Snapshot Date",
+                  },
+                  {
+                    title: "Incoming File",
+                    dataIndex: "fileName",
+                    key: "fileName",
+                  },
+                  {
+                    title: "Existing File",
+                    dataIndex: "existingFile",
+                    key: "existingFile",
+                  },
+                  {
+                    title: "Overlapping Dates",
+                    key: "dates",
+                    render: (_, row) => row.dates.length ? row.dates.join(" • ") : "—",
+                  },
+                ]}
+              />
+            )}
+          </Flex>
+        )}
+      </Modal>
+      <Modal
+        open={Boolean(jsonFilePreview)}
+        title={jsonFilePreview?.file?.fileName || "JSON Preview"}
+        onCancel={() => setJsonFilePreview(null)}
+        footer={<Button onClick={() => setJsonFilePreview(null)}>Close</Button>}
+        width={960}
+        destroyOnHidden
+      >
+        {jsonFilePreview && (
+          <Flex vertical gap={12}>
+            <Descriptions bordered size="small" column={{ xs: 1, sm: 2 }}>
+              <Descriptions.Item label="Rows">{(jsonFilePreview.totalRows ?? 0).toLocaleString()}</Descriptions.Item>
+              <Descriptions.Item label="Latest Snapshot">{jsonFilePreview.file?.latestSnapshotDate || "—"}</Descriptions.Item>
+              <Descriptions.Item label="Snapshot Dates" span={2}>
+                {(jsonFilePreview.file?.snapshotDates || []).length
+                  ? jsonFilePreview.file.snapshotDates.map((entry) => entry.label).join(" • ")
+                  : "—"}
+              </Descriptions.Item>
+            </Descriptions>
+            <Table
+              size="small"
+              pagination={false}
+              rowKey={(_, index) => `${jsonFilePreview.file?.fileName || 'preview'}-${index}`}
+              dataSource={jsonFilePreview.previewRows || []}
+              scroll={{ x: 860 }}
+              columns={[
+                { title: "Employee", dataIndex: "employee_name", key: "employee_name", width: 240, render: (value, row) => value || row.employeeName || "—" },
+                { title: "Region", dataIndex: "region", key: "region", width: 90 },
+                { title: "Summary Date", dataIndex: "summary_date", key: "summary_date", width: 120, render: (value, row) => value || row.summaryDate || row.created_at || "—" },
+                { title: "Pending Prev.", dataIndex: "pending_from_previous", key: "pending_from_previous", align: "right", width: 110, render: (value, row) => value ?? row.pendingFromPrevious ?? 0 },
+                { title: "Incoming", dataIndex: "incoming", key: "incoming", align: "right", width: 90 },
+                { title: "Received", dataIndex: "received", key: "received", align: "right", width: 90 },
+                { title: "Processed", dataIndex: "processed", key: "processed", align: "right", width: 90 },
+                { title: "Pending", dataIndex: "pending", key: "pending", align: "right", width: 90 },
+              ]}
+            />
+          </Flex>
+        )}
+      </Modal>
       <Card
         size="small"
         title={<Text style={{ fontSize: 12 }}>Backup Configuration</Text>}

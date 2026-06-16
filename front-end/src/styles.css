@@ -2208,6 +2208,19 @@ body.theme-dark .capacity-summary strong {
   grid-area: latest;
 }
 
+.dashboard-json-section-row {
+  display: grid;
+  gap: 8px;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
+}
+
+.dashboard-json-section-row .dashboard-card {
+  grid-area: auto;
+  min-width: 0;
+}
+
 .dashboard-risk-card {
   min-width: 0;
 }

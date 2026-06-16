@@ -1,8 +1,9 @@
 import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import { logActivity } from '../models/Log.js';
-import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
+import { getMonitoringSourceConfig, saveMonitoringSourceConfig, MONITORING_SOURCE_MODES, MONITORING_SOURCE_VALUES } from '../services/monitoringSourceService.js';
 import { getCachedIisAnalytics, getCachedReceiverGroups, invalidateIisDataCache } from '../services/iisDataCacheService.js';
+import { deleteJsonSourceFile, exportJsonSourceRows, loadJsonMonitoringPayload, getJsonSourceInfo, persistUploadedJsonFiles, previewJsonSourceFile, readJsonSourceFile } from '../services/jsonMonitoringSourceService.js';
 import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
 import { mergeMonitoringRowsWithUploadBatch, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
 
@@ -383,12 +384,79 @@ export const getMonitoringSource = async (_req, res, next) => {
 export const updateMonitoringSource = async (req, res, next) => {
   try {
     const mode = req.body?.mode;
-    if (!['excel', 'iis'].includes(mode)) {
-      return res.status(400).json({ message: 'mode must be either "excel" or "iis".' });
+    if (!MONITORING_SOURCE_VALUES.includes(mode)) {
+      return res.status(400).json({ message: `mode must be one of: ${MONITORING_SOURCE_VALUES.join(', ')}.` });
     }
     const config = await saveMonitoringSourceConfig({ mode, updatedBy: req.user?.email || req.user?.name || 'system' });
+    if (mode === MONITORING_SOURCE_MODES.JSON) {
+      await loadJsonMonitoringPayload();
+    }
     logTransactionActivity(req, 'iis_transactions.source_update', `Changed IIS monitoring source to ${mode}.`, { mode });
     return res.json(config);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getJsonSourceConnectionInfo = async (_req, res, next) => {
+  try {
+    return res.json(await getJsonSourceInfo());
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const uploadJsonSourceFiles = async (req, res, next) => {
+  try {
+    const files = Array.isArray(req.body?.files) ? req.body.files : [];
+    const options = req.body?.options && typeof req.body.options === 'object' ? req.body.options : {};
+    const result = await persistUploadedJsonFiles(files, options);
+    logTransactionActivity(req, 'iis_transactions.json_source_upload', 'Uploaded JSON source files for Override DB Connection.', {
+      files: result.savedFiles.join(','),
+      count: result.savedFiles.length,
+    });
+    return res.status(201).json(result);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const removeJsonSourceFile = async (req, res, next) => {
+  try {
+    const result = await deleteJsonSourceFile(req.params.fileName);
+    logTransactionActivity(req, 'iis_transactions.json_source_delete', 'Deleted a JSON snapshot file from Override DB Connection.', {
+      file: result.deletedFile,
+    }, 'warn');
+    return res.json(result);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const downloadJsonSourceFile = async (req, res, next) => {
+  try {
+    const { fileName, content } = readJsonSourceFile(req.params.fileName);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    return res.send(content);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getJsonSourceFilePreview = async (req, res, next) => {
+  try {
+    const limit = req.query?.limit;
+    return res.json(previewJsonSourceFile(req.params.fileName, limit));
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const exportJsonSourceData = async (req, res, next) => {
+  try {
+    const filters = req.body && typeof req.body === 'object' ? req.body : {};
+    return res.json({ data: await exportJsonSourceRows(filters) });
   } catch (error) {
     return next(error);
   }
@@ -513,6 +581,11 @@ const buildMonitoringDateColumns = (rows = []) => {
 };
 
 const resolveMonitoringSummaryData = async () => {
+  const sourceConfig = await getMonitoringSourceConfig();
+  if (sourceConfig.mode === MONITORING_SOURCE_MODES.JSON) {
+    const jsonPayload = await loadJsonMonitoringPayload();
+    return { rows: jsonPayload.monitoringRows, source: 'json', latestUploadBatch: null };
+  }
   const dataViz = await loadDataVizMonitoringRows();
   const analytics = await getCachedIisAnalytics();
   if (await latestUploadWins(analytics, dataViz)) {

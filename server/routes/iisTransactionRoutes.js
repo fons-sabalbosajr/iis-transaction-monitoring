@@ -3,7 +3,11 @@ import {
  clearTransactions,
  createRawTransaction,
  deleteRawTransaction,
+ downloadJsonSourceFile,
+ exportJsonSourceData,
  getEmployeeProfile,
+ getJsonSourceConnectionInfo,
+ getJsonSourceFilePreview,
  getMonitoringSource,
  getRawTransactions,
  getReceiverGroups,
@@ -11,6 +15,8 @@ import {
  getTransactions,
  importTransactions,
  matchReceiverToPersonnel,
+ removeJsonSourceFile,
+ uploadJsonSourceFiles,
  updateRawTransaction,
  updateMonitoringSource,
 } from '../controllers/iisTransactionController.js';
@@ -47,6 +53,12 @@ router.use(protect);
 
 router.get('/source-config', getMonitoringSource);
 router.put('/source-config', requireTransactionAccess('delete'), updateMonitoringSource);
+router.get('/json-source-info', getJsonSourceConnectionInfo);
+router.get('/json-source-files/:fileName/preview', requireTransactionAccess('view'), getJsonSourceFilePreview);
+router.post('/json-source-files', requireTransactionAccess('delete'), express.json({ limit: '75mb' }), uploadJsonSourceFiles);
+router.post('/json-source-export', requireTransactionAccess('view'), express.json({ limit: '2mb' }), exportJsonSourceData);
+router.get('/json-source-files/:fileName/download', requireTransactionAccess('view'), downloadJsonSourceFile);
+router.delete('/json-source-files/:fileName', requireTransactionAccess('delete'), removeJsonSourceFile);
 router.get('/monitoring-summary', getTransactionMonitoringSummary);
 router.get('/employee-profile', blockGuestRawTransactions, getEmployeeProfile);
 router.get('/receiver-groups', getReceiverGroups);
