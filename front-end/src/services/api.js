@@ -96,11 +96,6 @@ export const transactionApi = {
   matchReceiver:           (payload) => api.patch('/iis-transactions/receiver-match', payload),
   getSourceConfig:         ()       => api.get('/iis-transactions/source-config'),
   saveSourceConfig:        (mode)   => api.put('/iis-transactions/source-config', { mode }),
-  getJsonSourceInfo:       ()       => api.get('/iis-transactions/json-source-info'),
-  getJsonSourceFilePreview:(fileName, limit = 12) => api.get(`/iis-transactions/json-source-files/${encodeURIComponent(fileName)}/preview`, { params: { limit } }),
-  uploadJsonSourceFiles:   (files, options = {}) => api.post('/iis-transactions/json-source-files', { files, options }),
-  downloadJsonSourceFile:  (fileName) => api.get(`/iis-transactions/json-source-files/${encodeURIComponent(fileName)}/download`, { responseType: 'blob' }),
-  deleteJsonSourceFile:    (fileName) => api.delete(`/iis-transactions/json-source-files/${encodeURIComponent(fileName)}`),
   importRows:              (rows, config = {}) => api.post('/iis-transactions/import', { rows }, config),
   clear:                   ()       => api.delete('/iis-transactions')
 };

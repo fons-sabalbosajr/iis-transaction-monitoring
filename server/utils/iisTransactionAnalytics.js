@@ -13,8 +13,6 @@ const MIN_UPLOAD_BATCH_BASELINE_RATIO = 0.85;
 const MONTHLY_TREND_START_TIME = Date.UTC(2025, 9, 1);
 const MONTHLY_TREND_START_KEY = '2025-10';
 const EXCLUDED_WEEK_END_KEYS = new Set(['2026-04-02', '2026-04-09']);
-const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v']);
-const NAME_NOISE = new Set(['mr', 'ms', 'mrs', 'dr']);
 
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
 
@@ -22,43 +20,6 @@ export const normalizePersonKey = (value = '') =>
   cleanText(value).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
 const normalizeIdentity = (value = '') => normalizePersonKey(value).replace(/\s+/g, '');
-
-const sanitizeNameTokens = (tokens = []) => tokens
-  .map((token) => String(token || '').trim())
-  .filter(Boolean)
-  .filter((token) => !NAME_NOISE.has(token))
-  .filter((token, index, source) => !(index === source.length - 1 && NAME_SUFFIXES.has(token)));
-
-const reorderCommaName = (value = '') => {
-  const raw = cleanText(value);
-  if (!raw.includes(',')) return raw;
-  const [lastPart, remainder] = raw.split(',');
-  if (!cleanText(lastPart) || !cleanText(remainder)) return raw;
-  return `${cleanText(remainder)} ${cleanText(lastPart)}`;
-};
-
-const nameVariants = (value = '') => {
-  const raw = cleanText(value);
-  const variants = new Set([raw, reorderCommaName(raw)]);
-  return [...variants].filter(Boolean);
-};
-
-const nameParts = (value = '') => sanitizeNameTokens(
-  normalizePersonKey(value).split(' ').filter(Boolean),
-);
-
-const buildNameProfile = (value = '') => {
-  const parts = nameParts(value);
-  const middleNames = parts.length > 2 ? parts.slice(1, -1) : [];
-  return {
-    firstName: parts[0] || '',
-    lastName: parts.length > 1 ? parts[parts.length - 1] : '',
-    parts,
-    middleNames,
-    middleInitials: middleNames.map((part) => part[0]).join(''),
-    firstLastKey: parts.length > 1 ? `${parts[0]}|${parts[parts.length - 1]}` : '',
-  };
-};
 
 const toNumber = (value) => {
   const number = Number(value);
@@ -93,24 +54,15 @@ const personnelIdentityValues = (employee = {}) => [
 export const buildPersonnelIndex = (personnel = []) => {
   const byIdentityKey = new Map();
   const byNormalizedName = new Map();
-  const byFirstLastKey = new Map();
-  const byMiddleSignature = new Map();
   const entries = personnel.map((employee) => {
     const identityKeys = personnelIdentityValues(employee).map(normalizeIdentity).filter(Boolean);
-    const normalizedNames = [...new Set(
-      personnelIdentityValues(employee)
-        .flatMap((value) => nameVariants(value))
-        .map(normalizePersonKey)
-        .filter(Boolean),
-    )];
+    const normalizedNames = personnelIdentityValues(employee).map(normalizePersonKey).filter(Boolean);
     const normalizedName = normalizePersonKey(employee.name);
-    const profiles = normalizedNames.map((value) => buildNameProfile(value)).filter((profile) => profile.parts.length > 0);
     const entry = {
       employee,
       identityKeys,
       normalizedNames,
       tokens: normalizedName.split(' ').filter((token) => token.length > 1),
-      profiles,
     };
 
     identityKeys.forEach((key) => {
@@ -119,41 +71,11 @@ export const buildPersonnelIndex = (personnel = []) => {
     normalizedNames.forEach((key) => {
       if (!byNormalizedName.has(key)) byNormalizedName.set(key, employee);
     });
-    profiles.forEach((profile) => {
-      if (profile.firstLastKey) {
-        if (!byFirstLastKey.has(profile.firstLastKey)) byFirstLastKey.set(profile.firstLastKey, []);
-        byFirstLastKey.get(profile.firstLastKey).push(entry);
-      }
-      if (profile.firstLastKey && profile.middleInitials) {
-        const middleKey = `${profile.firstLastKey}|${profile.middleInitials}`;
-        if (!byMiddleSignature.has(middleKey)) byMiddleSignature.set(middleKey, []);
-        byMiddleSignature.get(middleKey).push(entry);
-      }
-    });
 
     return entry;
   });
 
-  return { entries, byIdentityKey, byNormalizedName, byFirstLastKey, byMiddleSignature };
-};
-
-const anchoredScore = (rowProfile, entry) => {
-  let bestScore = 0;
-  entry.profiles.forEach((candidateProfile) => {
-    if (candidateProfile.firstLastKey !== rowProfile.firstLastKey) return;
-    let score = 1;
-    if (rowProfile.middleInitials && candidateProfile.middleInitials && rowProfile.middleInitials === candidateProfile.middleInitials) score += 0.45;
-    const rowMiddleSet = new Set(rowProfile.middleNames);
-    const candidateMiddleSet = new Set(candidateProfile.middleNames);
-    const middleMatches = [...rowMiddleSet].filter((token) => candidateMiddleSet.has(token)).length;
-    if (rowMiddleSet.size || candidateMiddleSet.size) {
-      score += middleMatches / Math.max(rowMiddleSet.size, candidateMiddleSet.size, 1) * 0.35;
-    }
-    const tokenMatches = rowProfile.parts.filter((token) => entry.tokens.includes(token)).length;
-    score += tokenMatches / Math.max(rowProfile.parts.length, entry.tokens.length || 1) * 0.25;
-    if (score > bestScore) bestScore = score;
-  });
-  return bestScore;
+  return { entries, byIdentityKey, byNormalizedName };
 };
 
 export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
@@ -172,36 +94,6 @@ export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
   const normalizedName = normalizePersonKey(name || embeddedEmployee?.name);
   const exactNameMatch = personnelIndex.byNormalizedName.get(normalizedName);
   if (exactNameMatch) return exactNameMatch;
-
-  const rowProfiles = nameVariants(name || embeddedEmployee?.name)
-    .map((variant) => buildNameProfile(variant))
-    .filter((profile) => profile.parts.length > 0);
-
-  for (const rowProfile of rowProfiles) {
-    if (!rowProfile.firstLastKey) continue;
-    if (rowProfile.middleInitials) {
-      const middleMatches = personnelIndex.byMiddleSignature.get(`${rowProfile.firstLastKey}|${rowProfile.middleInitials}`) || [];
-      if (middleMatches.length === 1) return middleMatches[0].employee;
-    }
-
-    const anchoredMatches = personnelIndex.byFirstLastKey.get(rowProfile.firstLastKey) || [];
-    if (anchoredMatches.length === 1) return anchoredMatches[0].employee;
-    if (anchoredMatches.length > 1) {
-      const exactAnchored = anchoredMatches.find((entry) => entry.normalizedNames.includes(normalizedName));
-      if (exactAnchored) return exactAnchored.employee;
-
-      let bestAnchored = null;
-      let bestAnchoredScore = 0;
-      anchoredMatches.forEach((entry) => {
-        const score = anchoredScore(rowProfile, entry);
-        if (score > bestAnchoredScore) {
-          bestAnchored = entry.employee;
-          bestAnchoredScore = score;
-        }
-      });
-      if (bestAnchored && bestAnchoredScore >= 1.15) return bestAnchored;
-    }
-  }
 
   const rowTokens = normalizedName.split(' ').filter((token) => token.length > 1);
   if (rowTokens.length === 0) return null;

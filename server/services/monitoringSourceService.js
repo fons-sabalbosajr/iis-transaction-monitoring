@@ -4,10 +4,7 @@ export const MONITORING_SOURCE_CONFIG_KEY = 'iis_monitoring_source';
 export const MONITORING_SOURCE_MODES = Object.freeze({
   EXCEL: 'excel',
   IIS: 'iis',
-  JSON: 'json',
 });
-
-export const MONITORING_SOURCE_VALUES = Object.freeze(Object.values(MONITORING_SOURCE_MODES));
 
 const DEFAULT_CONFIG = Object.freeze({
   mode: MONITORING_SOURCE_MODES.EXCEL,
@@ -16,18 +13,15 @@ const DEFAULT_CONFIG = Object.freeze({
   updatedBy: null,
 });
 
-const normalizeMode = (mode) => {
-  if (mode === MONITORING_SOURCE_MODES.IIS) return MONITORING_SOURCE_MODES.IIS;
-  if (mode === MONITORING_SOURCE_MODES.JSON) return MONITORING_SOURCE_MODES.JSON;
-  return MONITORING_SOURCE_MODES.EXCEL;
-};
+const normalizeMode = (mode) => (
+  mode === MONITORING_SOURCE_MODES.IIS ? MONITORING_SOURCE_MODES.IIS : MONITORING_SOURCE_MODES.EXCEL
+);
 
-export const sourceLabel = (mode) => {
-  const normalized = normalizeMode(mode);
-  if (normalized === MONITORING_SOURCE_MODES.IIS) return 'IIS Transaction Monitoring';
-  if (normalized === MONITORING_SOURCE_MODES.JSON) return 'Override DB Connection (JSON)';
-  return 'Excel Uploading';
-};
+export const sourceLabel = (mode) => (
+  normalizeMode(mode) === MONITORING_SOURCE_MODES.IIS
+    ? 'IIS Transaction Monitoring'
+    : 'Excel Uploading'
+);
 
 export const getMonitoringSourceConfig = async () => {
   const config = await SystemConfig.findOne({ key: MONITORING_SOURCE_CONFIG_KEY }).lean();
@@ -62,7 +56,7 @@ export const requireExcelMonitoringSource = async (_req, res, next) => {
     const config = await getMonitoringSourceConfig();
     if (config.mode !== MONITORING_SOURCE_MODES.EXCEL) {
       return res.status(409).json({
-        message: `Excel upload is disabled because Data Monitoring Source is set to ${config.label}.`,
+        message: 'Excel upload is disabled because Data Monitoring Source is set to IIS Transaction Monitoring.',
         source: config,
       });
     }

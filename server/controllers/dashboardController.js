@@ -2,8 +2,6 @@ import { getCachedIisAnalytics, getIisCacheStatus } from '../services/iisDataCac
 import { loadDataVizMonitoringRows, loadUnitHistory, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
 import { formatUtcDateLabel, mergeMonitoringRowsWithUploadBatch, shouldUseLatestUploadBatch, toDateKey } from '../utils/iisTransactionAnalytics.js';
 import { normalizeSection } from '../utils/sectionAliases.js';
-import { getMonitoringSourceConfig, MONITORING_SOURCE_MODES } from '../services/monitoringSourceService.js';
-import { loadJsonMonitoringPayload } from '../services/jsonMonitoringSourceService.js';
 import { logActivity } from '../models/Log.js';
 
 const sectionName = (value) => String(value || '').trim() || 'Unassigned';
@@ -57,14 +55,6 @@ const workbookTrend = (monthlyTotals = [], uploadBatch = null) => {
 };
 
 const buildDashboardAnalyticsPayload = async () => {
-  const sourceConfig = await getMonitoringSourceConfig();
-  if (sourceConfig.mode === MONITORING_SOURCE_MODES.JSON) {
-    const jsonPayload = await loadJsonMonitoringPayload();
-    return {
-      monitoringRows: jsonPayload.monitoringRows,
-      transactionSummary: jsonPayload.transactionSummary,
-    };
-  }
   const [analytics, weeklyHistory, unitHistory, dataViz] = await Promise.all([
     getCachedIisAnalytics(),
     loadWeeklyHistory(),

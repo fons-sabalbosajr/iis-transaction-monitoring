@@ -708,11 +708,19 @@ export default function TableManagerPage() {
       (sum, row) => sum + toNumber(row.latestPendingCount),
       0,
     );
+    const avgRows = rows.filter((row) => toNumber(row.averageDaysFromLastActed) > 0);
+    const avgDays = avgRows.length
+      ? avgRows.reduce(
+          (sum, row) => sum + toNumber(row.averageDaysFromLastActed),
+          0,
+        ) / avgRows.length
+      : 0;
     return {
       personnel: rows.length,
       totalPending,
       withPending: rows.filter((row) => toNumber(row.latestPendingCount) > 0)
         .length,
+      avgDays: Number(avgDays.toFixed(1)),
     };
   }, [rows, serverStats]);
 
@@ -749,6 +757,22 @@ export default function TableManagerPage() {
             overflowCount={Number.MAX_SAFE_INTEGER}
             style={{ backgroundColor: countColor(count) }}
           />
+        );
+      },
+    },
+    {
+      title: 'Avg. Days',
+      key: '_mon_avgDays',
+      width: 100,
+      align: 'center',
+      sorter: (a, b) => toNumber(a._mon?.averageDaysFromLastActed) - toNumber(b._mon?.averageDaysFromLastActed),
+      render: (_, rec) => {
+        if (!rec._mon) return <Text type="secondary" style={{ fontSize: 11 }}>-</Text>;
+        const days = rec._mon.averageDaysFromLastActed;
+        return (
+          <Tag color={avgDaysColor(toNumber(days))} style={{ fontSize: 13, fontWeight: 700 }}>
+            {formatAvgDays(days)}
+          </Tag>
         );
       },
     },
@@ -871,6 +895,29 @@ export default function TableManagerPage() {
       };
     }),
     {
+      title: (
+        <Space size={5}>
+          <FieldTimeOutlined />
+          Average Days
+        </Space>
+      ),
+      dataIndex: "averageDaysFromLastActed",
+      key: "averageDaysFromLastActed",
+      width: 120,
+      //fixed: "right",
+      sorter: (left, right) =>
+        toNumber(left.averageDaysFromLastActed) -
+        toNumber(right.averageDaysFromLastActed),
+      render: (value) => (
+        <Tag
+          color={avgDaysColor(toNumber(value))}
+          style={{ fontSize: 13, fontWeight: 700 }}
+        >
+          {formatAvgDays(value)}
+        </Tag>
+      ),
+    },
+    {
       title: '',
       key: 'action',
       width: 68,
@@ -943,6 +990,13 @@ export default function TableManagerPage() {
             value: stats.totalPending,
             icon: <DatabaseOutlined />,
             color: "#10b981",
+          },
+          {
+            title: "Avg. Days",
+            value: stats.avgDays,
+            suffix: "d",
+            icon: <FieldTimeOutlined />,
+            color: "#7c3aed",
           },
         ].map((stat, index) => (
           <Col xs={12} lg={6} key={stat.title}>
@@ -1124,6 +1178,15 @@ export default function TableManagerPage() {
                     style={{ backgroundColor: countColor(toNumber(detailRow.latestPendingCount)) }}
                   />
                 </div>
+                <div style={{ textAlign: 'right' }}>
+                  <Text type="secondary" style={{ fontSize: 9, display: 'block', marginBottom: 2 }}>Avg. Days</Text>
+                  <Tag
+                    color={avgDaysColor(toNumber(detailRow.averageDaysFromLastActed))}
+                    style={{ fontWeight: 700, fontSize: 10, margin: 0 }}
+                  >
+                    {formatAvgDays(detailRow.averageDaysFromLastActed)}
+                  </Tag>
+                </div>
               </Space>
             </div>
             <Divider style={{ margin: 0 }} />
@@ -1184,6 +1247,14 @@ export default function TableManagerPage() {
                     </Descriptions.Item>
                     <Descriptions.Item label="Latest Date">
                       {formatMDY(detailRow.latestPendingDate) || <Text type="secondary" style={{ fontSize: 11 }}>—</Text>}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Avg. Days from Last Acted">
+                      <Tag
+                        color={avgDaysColor(toNumber(detailRow.averageDaysFromLastActed))}
+                        style={{ fontWeight: 700, fontSize: 10 }}
+                      >
+                        {formatAvgDays(detailRow.averageDaysFromLastActed)}
+                      </Tag>
                     </Descriptions.Item>
                   </Descriptions>
                   ),

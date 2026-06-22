@@ -99,7 +99,6 @@ export default function AppLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const isIisSourceMode = sourceConfig.mode === 'iis';
-  const isJsonSourceMode = sourceConfig.mode === 'json';
   const canViewSettings = hasAccess(user, 'page_settings');
   const canCheckHrpms = canEdit(user, 'iis_personnel_sync');
   const isGuestUser = user?.role === 'guest';
@@ -423,6 +422,8 @@ export default function AppLayout() {
     };
   }, [employeeTrendRows]);
 
+  const employeeAvgDays = toNumber(employeeProfile?.group?.avgDays);
+  const employeeAvgMeta = avgSpeedMeta(employeeAvgDays);
   const employeeMaxTypeCount = Math.max(...employeeTypeRows.map((item) => item.count), 1);
   const employeeMaxStatusCount = Math.max(...employeeStatusRows.map((item) => item.count), 1);
   const employeeMaxTrendCount = Math.max(...employeeTrendRows.map((item) => item.count), 1);
@@ -461,11 +462,7 @@ export default function AppLayout() {
         disabled: dashboardSetupActive,
         label: navLabel('/iis-accounts', 'Accounts')
       }
-    ]
-      // The JSON override source has no transaction-level data, so the
-      // Transactions submenu is hidden and disabled while it is active.
-      .filter((item) => !(isJsonSourceMode && item.key === '/iis-transactions'))
-      .filter((item) => hasAccess(user, item.accessKey));
+    ].filter((item) => hasAccess(user, item.accessKey));
 
     const items = [
       {
@@ -473,7 +470,6 @@ export default function AppLayout() {
         accessKey: 'page_iis_transactions',
         icon: <UploadOutlined />,
         disabled: dashboardSetupActive,
-        hidden: isJsonSourceMode,
         label: <span onClick={(e) => { e.preventDefault(); if (!dashboardSetupActive) setUploadOpen(true); }}>Upload Extracted Data</span>
       },
       {
@@ -505,8 +501,8 @@ export default function AppLayout() {
       }
     ];
 
-    return items.filter((item) => item && !item.hidden && (!item.accessKey || hasAccess(user, item.accessKey)));
-  }, [dashboardSetupActive, user, isJsonSourceMode]);
+    return items.filter((item) => item && (!item.accessKey || hasAccess(user, item.accessKey)));
+  }, [dashboardSetupActive, user]);
 
   const userMenuItems = useMemo(() => [
     {
@@ -571,17 +567,6 @@ export default function AppLayout() {
               <div className="sider-source-card-copy">
                 <span>IIS Source Active</span>
                 <small>Latest data is fetched from IIS.</small>
-              </div>
-            )}
-          </div>
-        )}
-        {isJsonSourceMode && (
-          <div className="sider-source-card">
-            <CloudServerOutlined className="sider-source-card-icon" />
-            {(!collapsed || isMobile) && (
-              <div className="sider-source-card-copy">
-                <span>Override DB Active</span>
-                <small>Data is loaded from JSON files.</small>
               </div>
             )}
           </div>
@@ -730,6 +715,17 @@ export default function AppLayout() {
                         <Col xs={24} sm={8}>
                           <Card size="small" className="employee-profile-metric">
                             <Statistic title="Pending IIS" value={employeeProfile.group?.rowCount || employeeProfile.group?.latestPendingCount || employeeTransactions.length || 0} prefix={<FileTextOutlined />} />
+                          </Card>
+                        </Col>
+                        <Col xs={24} sm={8}>
+                          <Card size="small" className="employee-profile-metric">
+                            <Statistic
+                              title="Avg. Days"
+                              value={employeeAvgDays.toFixed(1)}
+                              suffix={<Tag color={employeeAvgMeta.color}>{employeeAvgMeta.label}</Tag>}
+                              prefix={<FieldTimeOutlined />}
+                              valueStyle={{ color: employeeAvgMeta.hex }}
+                            />
                           </Card>
                         </Col>
                         <Col xs={24} sm={8}>
