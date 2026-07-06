@@ -58,6 +58,7 @@ import {
 } from "../utils/dashboardSettings.js";
 import { normalizeName, parseDateTime } from "../utils/iisTransactions.js";
 import { secureSessionStorage, secureStorage } from "../utils/secureStorage.js";
+import { IIS_DATA_INVALIDATED_AT_KEY } from "../utils/iisClientCache.js";
 
 const { Text } = Typography;
 
@@ -605,8 +606,8 @@ let _dashboardCache = {};
 let _dashboardRequest = {};
 const DASHBOARD_REFRESH_MS = 60000;
 const DASHBOARD_CLIENT_CACHE_TTL_MS = 2 * 60 * 1000;
-const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v9";
-const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v9";
+const DASHBOARD_CACHE_KEY = "embr3.dashboard.cache.v10";
+const DASHBOARD_PUBLIC_CACHE_KEY = "embr3.dashboard.public.cache.v10";
 let _dashboardCacheTime = {};
 
 const dashboardModeKey = (publicMode) => (publicMode ? "public" : "private");
@@ -641,10 +642,17 @@ const saveSessionDashboardCache = (data, publicMode = false) => {
 
 const hasFreshDashboardCache = (publicMode = false) => {
   const modeKey = dashboardModeKey(publicMode);
+  let invalidatedAt = 0;
+  try {
+    invalidatedAt = Number(secureSessionStorage.getItemSync(IIS_DATA_INVALIDATED_AT_KEY)) || 0;
+  } catch {
+    // Best-effort: fall back to treating cache as non-invalidated.
+  }
   return Boolean(
     _dashboardCache[modeKey] &&
       _dashboardCacheTime[modeKey] &&
-      Date.now() - _dashboardCacheTime[modeKey] < DASHBOARD_CLIENT_CACHE_TTL_MS,
+      Date.now() - _dashboardCacheTime[modeKey] < DASHBOARD_CLIENT_CACHE_TTL_MS &&
+      _dashboardCacheTime[modeKey] >= invalidatedAt,
   );
 };
 
@@ -992,37 +1000,37 @@ function PendingPersonnelTable({
               </div>
             ),
           },
-          {
-            title: "Current",
-            dataIndex: "current",
-            key: "current",
-            align: "center",
-            fixed: "left",
-            width: 82,
-            render: (value) => (
-              <Badge
-                count={formatNumber(value)}
-                overflowCount={Number.MAX_SAFE_INTEGER}
-                style={{ backgroundColor: getRiskColor(value) }}
-              />
-            ),
-            sorter: (a, b) => toNumber(a.current) - toNumber(b.current),
-          },
-          {
-            title: "Previous",
-            dataIndex: "previous",
-            key: "previous",
-            align: "center",
-            fixed: "left",
-            width: 84,
-            render: (value) => formatNumber(value),
-            sorter: (a, b) => toNumber(a.previous) - toNumber(b.previous),
-          },
+          // {
+          //   title: "Current",
+          //   dataIndex: "current",
+          //   key: "current",
+          //   align: "center",
+          //   fixed: "left",
+          //   width: 82,
+          //   render: (value) => (
+          //     <Badge
+          //       count={formatNumber(value)}
+          //       overflowCount={Number.MAX_SAFE_INTEGER}
+          //       style={{ backgroundColor: getRiskColor(value) }}
+          //     />
+          //   ),
+          //   sorter: (a, b) => toNumber(a.current) - toNumber(b.current),
+          // },
+          // {
+          //   title: "Previous",
+          //   dataIndex: "previous",
+          //   key: "previous",
+          //   align: "center",
+          //   fixed: "left",
+          //   width: 84,
+          //   render: (value) => formatNumber(value),
+          //   sorter: (a, b) => toNumber(a.previous) - toNumber(b.previous),
+          // },
           {
             title: "Trend",
             key: "trend",
             fixed: "left",
-            width: 92,
+            width: 70,
             render: (_, row) => (
               <ChangeTag current={row.current} previous={row.previous} />
             ),
@@ -1033,7 +1041,7 @@ function PendingPersonnelTable({
             dataIndex: "averageDays",
             key: "averageDays",
             align: "center",
-            width: 96,
+            width: 80,
             sorter: (a, b) => toNumber(a.averageDays) - toNumber(b.averageDays),
             render: (value) => {
               const days = toNumber(value);
@@ -2035,7 +2043,7 @@ export default function DashboardPage({ publicMode = false }) {
             ? dashboardApi.getPublicData(visitorIdRef.current).finally(() => {
                 _dashboardRequest[modeKey] = null;
               })
-            : dashboardApi.getData().finally(() => {
+            : dashboardApi.getData(forceRefresh).finally(() => {
                 _dashboardRequest[modeKey] = null;
               });
         }

@@ -47,7 +47,7 @@ import {
   formatMonitoringDate,
   getLatestPendingEntry,
 } from "../utils/iisMonitoringSummary.js";
-import { buildReceiverGroups, formatDateTime, initials, normalizeName, statusColor, typeColor } from "../utils/iisTransactions.js";
+import { buildReceiverGroups, formatDateTime, initials, isInactiveEmployeeStatus, normalizeName, statusColor, typeColor } from "../utils/iisTransactions.js";
 
 const { Text, Title } = Typography;
 
@@ -119,7 +119,8 @@ const formatMDY = (isoDate) => {
   if (Number.isNaN(d.getTime())) return '';
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(d.getUTCDate()).padStart(2, '0');
-  return `${m}/${dd}/${d.getUTCFullYear()}`;
+  const yy = String(d.getUTCFullYear()).slice(-2);
+  return `${m}/${dd}/${yy}`;
 };
 
 const formatAvgDays = (value) => {
@@ -510,7 +511,6 @@ export default function TableManagerPage() {
   const [activeTab, setActiveTab] = useState("monitoring-table");
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20 });
   const [serverTotal, setServerTotal] = useState(0);
-  const [serverStats, setServerStats] = useState(null);
   const [serverFilterOptions, setServerFilterOptions] = useState(null);
   const [serverDateColumns, setServerDateColumns] = useState([]);
   const [detailRow, setDetailRow] = useState(null);
@@ -552,7 +552,6 @@ export default function TableManagerPage() {
         setRows(enriched);
         setPersonnelRows(personnel);
         setServerTotal(summaryRes.data.total ?? enriched.length);
-        setServerStats(summaryRes.data.stats || null);
         setServerFilterOptions(summaryRes.data.filterOptions || null);
         setServerDateColumns(summaryRes.data.dateColumns || []);
         setPagination((prev) => ({
@@ -637,6 +636,12 @@ export default function TableManagerPage() {
   }, [search]);
 
   useEffect(() => {
+    // Load HR-PMS personnel up front so the active table can authoritatively
+    // exclude resigned/inactive employees (not only when the resigned tab opens).
+    loadPersonnelRows();
+  }, [loadPersonnelRows]);
+
+  useEffect(() => {
     if (activeTab === "resigned-employees") loadPersonnelRows();
   }, [activeTab, loadPersonnelRows]);
 
@@ -698,33 +703,14 @@ export default function TableManagerPage() {
   );
 
   const filteredRows = useMemo(
-    () => rows.filter((row) => !(normalizeName(row.status) === 'resigned' && toNumber(row.latestPendingCount) === 0)),
+    // Active monitoring table shows active + still-unmatched employees only.
+    // Employees matched to an inactive HR-PMS account (resigned/separated/
+    // retired/terminated/inactive) are moved to the Resigned Employees section.
+    () => rows.filter((row) => !(row.matchedPersonnel && isInactiveEmployeeStatus(row.status))),
     [rows],
   );
 
-  const stats = useMemo(() => {
-    if (serverStats) return serverStats;
-    const totalPending = rows.reduce(
-      (sum, row) => sum + toNumber(row.latestPendingCount),
-      0,
-    );
-    const avgRows = rows.filter((row) => toNumber(row.averageDaysFromLastActed) > 0);
-    const avgDays = avgRows.length
-      ? avgRows.reduce(
-          (sum, row) => sum + toNumber(row.averageDaysFromLastActed),
-          0,
-        ) / avgRows.length
-      : 0;
-    return {
-      personnel: rows.length,
-      totalPending,
-      withPending: rows.filter((row) => toNumber(row.latestPendingCount) > 0)
-        .length,
-      avgDays: Number(avgDays.toFixed(1)),
-    };
-  }, [rows, serverStats]);
-
-  // Resigned employees enriched with their monitoring data
+  // Resigned employees (any inactive HR-PMS status) enriched with monitoring data.
   const resignedEnrichedRows = useMemo(() => {
     const byEmbId = {};
     const byName = {};
@@ -733,7 +719,7 @@ export default function TableManagerPage() {
       byName[normalizeName(row.employeeName)] = row;
     });
     return personnelRows
-      .filter((p) => normalizeName(p.status) === 'resigned')
+      .filter((p) => isInactiveEmployeeStatus(p.status))
       .map((p) => {
         const mon = byEmbId[p.embId] || byName[normalizeName(p.name)] || null;
         return { ...p, _mon: mon };
@@ -881,12 +867,12 @@ export default function TableManagerPage() {
               count={toNumber(count)}
               overflowCount={Number.MAX_SAFE_INTEGER}
               showZero
-              style={{ backgroundColor: countColor(toNumber(count)), fontSize: 13 }}
+              style={{ backgroundColor: countColor(toNumber(count)), fontSize: 11 }}
             />
           ) : (
             <Text
               strong
-              style={{ color: countColor(toNumber(count)), fontSize: 14 }}
+              style={{ color: countColor(toNumber(count)), fontSize: 12 }}
             >
               {count}
             </Text>
@@ -898,12 +884,12 @@ export default function TableManagerPage() {
       title: (
         <Space size={5}>
           <FieldTimeOutlined />
-          Average Days
+          Avg Days
         </Space>
       ),
       dataIndex: "averageDaysFromLastActed",
       key: "averageDaysFromLastActed",
-      width: 120,
+      width: 80,
       //fixed: "right",
       sorter: (left, right) =>
         toNumber(left.averageDaysFromLastActed) -
@@ -911,7 +897,7 @@ export default function TableManagerPage() {
       render: (value) => (
         <Tag
           color={avgDaysColor(toNumber(value))}
-          style={{ fontSize: 13, fontWeight: 700 }}
+          style={{ fontSize: 11, fontWeight: 600 }}
         >
           {formatAvgDays(value)}
         </Tag>
@@ -920,12 +906,12 @@ export default function TableManagerPage() {
     {
       title: '',
       key: 'action',
-      width: 68,
+      width: 50,
       //fixed: 'right',
       align: 'center',
       render: (_, row) => (
         <Button
-          type="text"
+          type="primary"
           size="small"
           icon={<EyeOutlined />}
           onClick={() => openDetail(row)}
@@ -971,7 +957,7 @@ export default function TableManagerPage() {
         </Button>
       </div>
 
-      <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
+      {/* <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
         {[
           {
             title: "Personnel",
@@ -1022,7 +1008,7 @@ export default function TableManagerPage() {
             </motion.div>
           </Col>
         ))}
-      </Row>
+      </Row> */}
 
       <Card size="small" className="monitoring-filter-card">
         <Space wrap align="center">
@@ -1033,6 +1019,7 @@ export default function TableManagerPage() {
             onChange={(event) => setSearch(event.target.value)}
             allowClear
             style={{ width: 300 }}
+            size="small"
           />
           <Select
             mode="multiple"
@@ -1046,6 +1033,7 @@ export default function TableManagerPage() {
               value: type,
               label: type,
             }))}
+            size="small"
           />
           <Select
             mode="multiple"
@@ -1058,6 +1046,7 @@ export default function TableManagerPage() {
               value: division,
               label: division,
             }))}
+            size="small"
           />
           <Select
             mode="multiple"
@@ -1067,8 +1056,9 @@ export default function TableManagerPage() {
             onChange={setSectionFilter}
             style={{ minWidth: 220 }}
             options={buildGroupedSectionOptions(filterOptions.sections)}
+            size="small"
           />
-          <Button icon={<ReloadOutlined />} onClick={resetFilters}>
+          <Button icon={<ReloadOutlined />} onClick={resetFilters} size="small" type="primary">
             Reset Filters
           </Button>
         </Space>

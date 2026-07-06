@@ -1,10 +1,20 @@
-import { getCachedIisAnalytics, getIisCacheStatus } from '../services/iisDataCacheService.js';
+import { getCachedIisAnalytics, getIisCacheStatus, refreshIisDataCachesNow } from '../services/iisDataCacheService.js';
 import { loadDataVizMonitoringRows, loadUnitHistory, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
 import { formatUtcDateLabel, mergeMonitoringRowsWithUploadBatch, shouldUseLatestUploadBatch, toDateKey } from '../utils/iisTransactionAnalytics.js';
 import { normalizeSection } from '../utils/sectionAliases.js';
 import { logActivity } from '../models/Log.js';
 
 const sectionName = (value) => String(value || '').trim() || 'Unassigned';
+
+// Bound the forced cache rebuild so a slow full-collection scan never blocks the
+// dashboard response for minutes. If it isn't ready within the cap we serve the
+// current (SWR) snapshot immediately and let the rebuild finish in the
+// background — the client's next refresh then picks up the fresh data.
+const FORCED_REFRESH_MAX_WAIT_MS = 15000;
+const boundedRefresh = () => Promise.race([
+  refreshIisDataCachesNow().catch(() => {}),
+  new Promise((resolve) => setTimeout(resolve, FORCED_REFRESH_MAX_WAIT_MS)),
+]);
 const PUBLIC_ACTIONS = new Set([
   'dashboard.public.share_email',
   'dashboard.public.export_csv',
@@ -101,7 +111,10 @@ const buildDashboardAnalyticsPayload = async () => {
   const monitoringRows = useUploadBatch
     ? mergeMonitoringRowsWithUploadBatch(workbookRows, analytics.monitoringRows || [], uploadBatch)
     : (useWorkbook ? workbookRows : analytics.monitoringRows || []);
-  const uploadBatchDate = uploadBatch?.endTime ? new Date(uploadBatch.endTime).toISOString() : null;
+  // "As of" date should reflect the latest TRANSACTION date from the imported
+  // raw data (not the upload timestamp) when the upload batch drives the view.
+  const uploadDisplayTime = analytics.latestDataTime || uploadBatch?.endTime || 0;
+  const uploadBatchDate = uploadDisplayTime ? new Date(uploadDisplayTime).toISOString() : null;
 
   return {
     monitoringRows,
@@ -109,9 +122,9 @@ const buildDashboardAnalyticsPayload = async () => {
       totalTransactions,
       previousTotalTransactions,
       latestUploadCount: totalTransactions,
-      latestTime: useUploadBatch ? uploadBatch.endTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime),
-      latestDataTime: useUploadBatch ? uploadBatch.endTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime),
-      currentWindow: useUploadBatch ? { key: toDateKey(uploadBatch.endTime), date: uploadBatchDate, label: formatUtcDateLabel(uploadBatch.endTime), total: totalTransactions, source: 'latest-upload' } : (useWorkbook ? { key: dataViz.latestKey, date: dataViz.latestDate, total: totalTransactions } : analytics.currentWindow || null),
+      latestTime: useUploadBatch ? uploadDisplayTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime),
+      latestDataTime: useUploadBatch ? uploadDisplayTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime),
+      currentWindow: useUploadBatch ? { key: toDateKey(uploadDisplayTime), date: uploadBatchDate, label: formatUtcDateLabel(uploadDisplayTime), total: totalTransactions, source: 'latest-upload' } : (useWorkbook ? { key: dataViz.latestKey, date: dataViz.latestDate, total: totalTransactions } : analytics.currentWindow || null),
       previousWindow: useUploadBatch && useWorkbook ? { key: dataViz.latestKey, date: dataViz.latestDate, total: previousTotalTransactions, source: 'summary.xlsx' } : (useWorkbook ? { key: dataViz.previousKey, date: dataViz.previousDate, total: previousTotalTransactions } : analytics.previousWindow || null),
       latestUploadBatch: useUploadBatch ? uploadBatch : null,
       trend,
@@ -209,8 +222,9 @@ export const getDashboardSetupStatus = async (_req, res) => {
   });
 };
 
-export const getDashboardAnalytics = async (_req, res, next) => {
+export const getDashboardAnalytics = async (req, res, next) => {
   try {
+    if (req.query?.refresh === 'true') await boundedRefresh();
     const payload = await buildDashboardAnalyticsPayload();
     return res.json(payload.transactionSummary);
   } catch (error) {
@@ -218,8 +232,9 @@ export const getDashboardAnalytics = async (_req, res, next) => {
   }
 };
 
-export const getDashboardData = async (_req, res, next) => {
+export const getDashboardData = async (req, res, next) => {
   try {
+    if (req.query?.refresh === 'true') await boundedRefresh();
     const payload = await buildDashboardAnalyticsPayload();
     return res.json(payload);
   } catch (error) {

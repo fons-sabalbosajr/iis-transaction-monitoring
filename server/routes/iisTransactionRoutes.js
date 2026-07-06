@@ -4,6 +4,8 @@ import {
  createRawTransaction,
  deleteRawTransaction,
  getEmployeeProfile,
+ getIisGlitches,
+ getIisGlitchEmployeeTransactions,
  getMonitoringSource,
  getRawTransactions,
  getReceiverGroups,
@@ -11,6 +13,7 @@ import {
  getTransactions,
  importTransactions,
  matchReceiverToPersonnel,
+ resolveIisGlitch,
  updateRawTransaction,
  updateMonitoringSource,
 } from '../controllers/iisTransactionController.js';
@@ -55,6 +58,9 @@ router.post('/raw', requireTransactionAccess('edit'), createRawTransaction);
 router.patch('/raw/:id', requireTransactionAccess('edit'), updateRawTransaction);
 router.delete('/raw/:id', requireTransactionAccess('delete'), deleteRawTransaction);
 router.patch('/receiver-match', requireTransactionAccess('edit'), matchReceiverToPersonnel);
+router.get('/glitches', blockGuestRawTransactions, requireTransactionAccess('view'), getIisGlitches);
+router.get('/glitches/employee', blockGuestRawTransactions, requireTransactionAccess('view'), getIisGlitchEmployeeTransactions);
+router.patch('/glitches/:id/resolve', requireTransactionAccess('edit'), resolveIisGlitch);
 router.get('/', blockGuestRawTransactions, getTransactions);
 router.post('/import', requireTransactionAccess('edit'), requireExcelMonitoringSource, express.json({ limit: '75mb' }), importTransactions);
 router.delete('/', requireTransactionAccess('delete'), clearTransactions);

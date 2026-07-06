@@ -4,13 +4,14 @@ import { logActivity } from '../models/Log.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
 import { getCachedIisAnalytics, getCachedReceiverGroups, invalidateIisDataCache } from '../services/iisDataCacheService.js';
 import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
-import { mergeMonitoringRowsWithUploadBatch, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch } from '../utils/iisTransactionAnalytics.js';
+import { mergeMonitoringRowsWithUploadBatch, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch, toDateKey } from '../utils/iisTransactionAnalytics.js';
 
 const MAX_IMPORT_ROWS = 15000;
 const TRANSACTION_LIST_FIELDS = [
   'transactionKey', 'transactionNo', 'companyEmbId', 'companyName', 'subject',
   'type', 'status', 'senderName', 'receiverName', 'senderEmployee', 'receiverEmployee',
-  'dateStarted', 'workingDays', 'dateLastActed', 'daysFromLastActed',
+  'receiverMatchStatus', 'receiverMatchConfidence', 'senderMatchStatus', 'senderMatchConfidence',
+  'dateStarted', 'workingDays', 'dateLastActed', 'daysFromLastActed', 'transactionDate',
   'actionTaken', 'remarks', 'sheetName', 'sourceFile', 'uploadedAt', 'importedBy',
   'createdAt', 'updatedAt'
 ].join(' ');
@@ -18,6 +19,19 @@ const parseRegex = (value) => new RegExp(String(value).replace(/[.*+?^${}()|[\]\
 const getRowKey = (row) => String(row?.transactionKey || row?.id || '').trim();
 
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
+
+const splitMonitoringParam = (value) => String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
+
+// Resolve a normalized day-level transaction date (YYYY-MM-DD). Prefers a
+// client-supplied normalized value, otherwise derives it from the raw
+// dateLastActed/dateStarted strings using the robust server parser.
+const resolveTransactionDate = (row = {}) => {
+  const provided = cleanText(row.transactionDate);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(provided)) return provided;
+  const time = parseIisDateTime(row.dateLastActed) || parseIisDateTime(row.dateStarted);
+  return time ? toDateKey(time) : '';
+};
+
 const EDITABLE_TRANSACTION_FIELDS = [
   'transactionNo', 'companyEmbId', 'companyName', 'subject', 'type', 'status',
   'senderName', 'receiverName', 'dateStarted', 'workingDays', 'dateLastActed',
@@ -46,12 +60,17 @@ const toStoredTransaction = (row, userEmail) => ({
   receiverName: row.receiverName || '',
   senderEmployee: row.senderEmployee || null,
   receiverEmployee: row.receiverEmployee || null,
+  receiverMatchStatus: row.receiverMatchStatus || (row.receiverEmployee ? 'matched' : (row.receiverName ? 'unmatched' : '')),
+  receiverMatchConfidence: Number.isFinite(Number(row.receiverMatchConfidence)) ? Number(row.receiverMatchConfidence) : undefined,
+  senderMatchStatus: row.senderMatchStatus || (row.senderEmployee ? 'matched' : (row.senderName ? 'unmatched' : '')),
+  senderMatchConfidence: Number.isFinite(Number(row.senderMatchConfidence)) ? Number(row.senderMatchConfidence) : undefined,
   dateStarted: row.dateStarted || '',
   workingDays: Number(row.workingDays || 0),
   dateLastActed: row.dateLastActed || '',
   daysFromLastActed: Number(row.daysFromLastActed || 0),
   actionTaken: row.actionTaken || '',
   remarks: row.remarks || '',
+  transactionDate: resolveTransactionDate(row),
   sheetName: row.sheetName || '',
   sourceFile: row.sourceFile || '',
   uploadedAt: row.uploadedAt ? new Date(row.uploadedAt) : new Date(),
@@ -64,6 +83,8 @@ const toMutableTransactionUpdate = (row, userEmail) => {
   delete update.transactionKey;
   if (senderEmployee) update.senderEmployee = senderEmployee;
   if (receiverEmployee) update.receiverEmployee = receiverEmployee;
+  // Never emit undefined values into a $set (avoids clobbering/serialization quirks).
+  Object.keys(update).forEach((field) => { if (update[field] === undefined) delete update[field]; });
   return update;
 };
 
@@ -80,6 +101,9 @@ const toEditableUpdate = (body = {}) => {
     }
     update[field] = cleanText(body[field]);
   });
+  if ('dateLastActed' in update || 'dateStarted' in update) {
+    update.transactionDate = resolveTransactionDate(update);
+  }
   return update;
 };
 
@@ -233,9 +257,10 @@ export const matchReceiverToPersonnel = async (req, res, next) => {
     const receiverEmployee = compactEmployee(employee);
     const result = await IISTransaction.updateMany(
       { receiverName: { $in: receiverNames } },
-      { $set: { receiverEmployee } },
+      { $set: { receiverEmployee, receiverMatchStatus: 'matched', receiverMatchConfidence: 1 } },
     );
     invalidateIisDataCache();
+    invalidateGlitchCache();
     logTransactionActivity(req, 'iis_transactions.receiver_match', `Matched ${receiverNames.length} receiver name${receiverNames.length === 1 ? '' : 's'} to ${receiverEmployee.name}.`, {
       receiverNames,
       employeeId,
@@ -280,11 +305,39 @@ export const getRawTransactions = async (req, res, next) => {
     if (req.query.type) filter.type = { $in: String(req.query.type).split(',').map(cleanText).filter(Boolean) };
     if (req.query.status) filter.status = { $in: String(req.query.status).split(',').map(cleanText).filter(Boolean) };
     if (req.query.sourceFile) filter.sourceFile = { $in: String(req.query.sourceFile).split(',').map(cleanText).filter(Boolean) };
+    if (req.query.employee) {
+      const employeeRegex = parseRegex(req.query.employee);
+      filter.$and = [
+        ...(filter.$and || []),
+        { $or: [{ receiverName: employeeRegex }, { senderName: employeeRegex }] },
+      ];
+    }
 
-    const hasDateRange = Boolean(req.query.dateFrom || req.query.dateTo);
+    // Prefer an indexed range query on the normalized transactionDate field.
+    // Falls back to an in-memory scan only for legacy rows not yet backfilled.
+    const dateFromKey = req.query.dateFrom ? toDateKey(parseIisDateTime(req.query.dateFrom)) : '';
+    const dateToKey = req.query.dateTo ? toDateKey(parseIisDateTime(req.query.dateTo)) : '';
+    const hasDateRange = Boolean(dateFromKey || dateToKey);
+    const legacyRowsPending = hasDateRange
+      ? await IISTransaction.countDocuments({ ...filter, transactionDate: { $exists: false } }).catch(() => 0)
+      : 0;
+    const canUseIndexedDate = hasDateRange && legacyRowsPending === 0;
+
     let rows;
     let total;
-    if (hasDateRange || req.query.export === 'true') {
+    if (canUseIndexedDate) {
+      const dateFilter = { ...filter, transactionDate: {} };
+      if (dateFromKey) dateFilter.transactionDate.$gte = dateFromKey;
+      if (dateToKey) dateFilter.transactionDate.$lte = dateToKey;
+      total = await IISTransaction.countDocuments(dateFilter);
+      rows = await IISTransaction.find(dateFilter)
+        .select(TRANSACTION_LIST_FIELDS)
+        .sort({ [sortField]: sortOrder })
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
+        .lean()
+        .maxTimeMS(20000);
+    } else if (hasDateRange || req.query.export === 'true') {
       rows = await IISTransaction.find(filter).select(TRANSACTION_LIST_FIELDS).lean().maxTimeMS(30000);
       rows = buildDateRangeFilter(rows, req.query.dateFrom, req.query.dateTo);
       rows.sort((left, right) => {
@@ -431,12 +484,21 @@ export const importTransactions = async (req, res, next) => {
     }
 
     const total = await IISTransaction.countDocuments();
-    invalidateIisDataCache();
+    // Only refresh caches once the whole upload wave has landed. Invalidating on
+    // every chunk can cause an early background scan to be reused (deduped) and
+    // miss rows written by later chunks, leaving the dashboard stale.
+    const chunkIndexHeader = Number(req.get('x-upload-chunk-index') || 0);
+    const chunkCountHeader = Number(req.get('x-upload-chunk-count') || 0);
+    const isFinalChunk = !chunkCountHeader || chunkIndexHeader >= chunkCountHeader;
+    if (isFinalChunk) {
+      invalidateIisDataCache();
+      invalidateGlitchCache();
+    }
     const uploadMeta = {
       uploadSessionId: cleanText(req.get('x-upload-session-id')),
       sourceFile: cleanText(req.get('x-upload-file-name')) || cleanText(validRows[0]?.sourceFile),
-      chunkIndex: Number(req.get('x-upload-chunk-index') || 0),
-      chunkCount: Number(req.get('x-upload-chunk-count') || 0),
+      chunkIndex: chunkIndexHeader,
+      chunkCount: chunkCountHeader,
       expectedRows: Number(req.get('x-upload-total-rows') || rows.length),
       parsed: rows.length,
       validRows: validRows.length,
@@ -467,6 +529,7 @@ export const clearTransactions = async (req, res, next) => {
   try {
     const result = await IISTransaction.deleteMany({});
     invalidateIisDataCache();
+    invalidateGlitchCache();
     logTransactionActivity(req, 'iis_transactions.clear', `Cleared ${Number(result.deletedCount || 0).toLocaleString()} IIS transaction row${result.deletedCount === 1 ? '' : 's'}.`, {
       deleted: result.deletedCount || 0,
     }, 'warn');
@@ -476,7 +539,296 @@ export const clearTransactions = async (req, res, next) => {
   }
 };
 
-const splitMonitoringParam = (value) => String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
+/* ── IIS Glitches (Objective F) ─────────────────────────────────── */
+const TERMINAL_STATUS_RE = /(closed|complete|completed|done|resolved|cancel|denied|approved|released|acted|finished)/i;
+const OPEN_STATUS_RE = /(active|pending|open|process|ongoing|for\s|received|unacted|routing|review)/i;
+const GLITCH_AGING_DEFAULT = 90;
+const GLITCH_EXTREME_AGING = 365;
+// Employee average-processing-days threshold above which an employee is flagged.
+// Configurable via env so it is not a scattered magic number.
+const GLITCH_AVG_DAYS_THRESHOLD = Math.max(1, Number(process.env.IIS_GLITCH_AVG_DAYS_THRESHOLD) || 60);
+
+const GLITCH_LABELS = {
+  invalid_date: 'Invalid / missing date',
+  extreme_aging: 'Extreme aging',
+  stale_open: 'Stale open transaction',
+  employee_mismatch: 'Employee mismatch',
+  no_status: 'Missing status',
+};
+
+// Broad candidate filter for potential glitches (non-terminal, undated, or
+// low-confidence match). Kept narrow enough to bound the scan.
+const GLITCH_CANDIDATE_FILTER = {
+  glitchResolved: { $ne: true },
+  $or: [
+    { status: { $not: TERMINAL_STATUS_RE } },
+    { transactionDate: { $in: ['', null] } },
+    { transactionDate: { $exists: false } },
+    { receiverMatchStatus: { $in: ['review', 'unmatched'] } },
+  ],
+};
+
+// In-memory candidate cache so pagination / filter changes don't re-scan Mongo.
+let _glitchCandidateCache = { rows: null, at: 0 };
+const GLITCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const invalidateGlitchCache = () => { _glitchCandidateCache = { rows: null, at: 0 }; };
+
+const loadGlitchCandidates = async () => {
+  if (_glitchCandidateCache.rows && (Date.now() - _glitchCandidateCache.at) < GLITCH_CACHE_TTL_MS) {
+    return _glitchCandidateCache.rows;
+  }
+  const rows = await IISTransaction.find(GLITCH_CANDIDATE_FILTER)
+    .select(`${TRANSACTION_LIST_FIELDS} glitchResolved`)
+    .lean()
+    .maxTimeMS(30000);
+  _glitchCandidateCache = { rows, at: Date.now() };
+  return rows;
+};
+
+const agingDaysOf = (row, nowMs) => {
+  const time = parseIisDateTime(row.dateLastActed) || parseIisDateTime(row.dateStarted);
+  if (!time) return null;
+  return Math.max(0, Math.floor((nowMs - time) / 86400000));
+};
+
+// Aging (processing days) for a row: prefer the source `daysFromLastActed`,
+// falling back to a computed age from the last-acted/started date.
+const rowAgingDays = (row, nowMs) => {
+  const source = Number(row.daysFromLastActed);
+  if (Number.isFinite(source) && source > 0) return source;
+  return agingDaysOf(row, nowMs);
+};
+
+// Stable per-employee grouping key (prefers the matched account id).
+const glitchEmployeeKey = (row) => (row.receiverEmployee?._id
+  ? `id:${row.receiverEmployee._id}`
+  : `name:${normalizePersonKey(row.receiverName) || 'unassigned'}`);
+
+const buildEmployeeGlitchReason = (avg, affected, types, minAvg) => {
+  const parts = [];
+  if (avg >= minAvg) parts.push(`Average processing time ${Math.round(avg)} days (≥ ${minAvg}).`);
+  if (affected) parts.push(`${affected} stale/old transaction${affected === 1 ? '' : 's'} still attached to the account.`);
+  if (types.includes('employee_mismatch')) parts.push('Includes unverified employee matches.');
+  if (types.includes('invalid_date')) parts.push('Includes transactions with invalid/missing dates.');
+  if (types.includes('no_status')) parts.push('Includes transactions with no status.');
+  return parts.join(' ') || 'Flagged for review.';
+};
+
+const detectGlitch = (row, nowMs, agingThreshold) => {
+  const status = cleanText(row.status);
+  const hasValidDate = Boolean(row.transactionDate) || Boolean(parseIisDateTime(row.dateLastActed) || parseIisDateTime(row.dateStarted));
+  if (!hasValidDate) return { type: 'invalid_date', reason: 'Transaction has no readable date, so it is excluded from monitoring windows.' };
+
+  const aging = agingDaysOf(row, nowMs);
+  const isTerminal = TERMINAL_STATUS_RE.test(status);
+  const isOpen = !isTerminal && (OPEN_STATUS_RE.test(status) || status === '');
+
+  if (aging != null && aging > GLITCH_EXTREME_AGING && !isTerminal) {
+    return { type: 'extreme_aging', reason: `Open for ${aging} days — inflating the employee average processing time.`, agingDays: aging };
+  }
+  if (isOpen && aging != null && aging > agingThreshold) {
+    return { type: 'stale_open', reason: `Still ${status || 'open'} after ${aging} days beyond the ${agingThreshold}-day threshold.`, agingDays: aging };
+  }
+  if (['review', 'unmatched'].includes(row.receiverMatchStatus)) {
+    return { type: 'employee_mismatch', reason: 'Receiver name is not confidently linked to an employee account.', agingDays: aging };
+  }
+  if (!status && isOpen) {
+    return { type: 'no_status', reason: 'Transaction has no status value.', agingDays: aging };
+  }
+  return null;
+};
+
+export const getIisGlitches = async (req, res, next) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(200, Math.max(1, parseInt(req.query.limit ?? req.query.pageSize, 10) || 20));
+    const agingThreshold = Math.max(1, parseInt(req.query.agingThreshold, 10) || GLITCH_AGING_DEFAULT);
+    const minAverageDays = Math.max(0, Number.isFinite(parseInt(req.query.minAverageDays, 10)) ? parseInt(req.query.minAverageDays, 10) : GLITCH_AVG_DAYS_THRESHOLD);
+    const glitchType = cleanText(req.query.glitchType);
+    const search = cleanText(req.query.search || req.query.employeeName).toLowerCase();
+    const employeeId = cleanText(req.query.employeeId);
+    const statusFilter = splitMonitoringParam(req.query.status);
+    const sortBy = ['avgProcessingDays', 'affectedCount', 'employeeName', 'oldestStaleDate', 'latestValidDate'].includes(req.query.sortBy)
+      ? req.query.sortBy : 'avgProcessingDays';
+    const sortOrder = req.query.sortOrder === 'asc' ? 1 : -1;
+
+    // Broad candidate set loaded once and cached (pagination/filters run in memory).
+    const candidates = await loadGlitchCandidates();
+    const nowMs = Date.now();
+
+    let scoped = candidates;
+    if (statusFilter.length) scoped = scoped.filter((row) => statusFilter.includes(row.status));
+    scoped = buildDateRangeFilter(scoped, req.query.dateFrom, req.query.dateTo);
+
+    // Group candidate transactions per employee (receiver).
+    const groups = new Map();
+    scoped.forEach((row) => {
+      const key = glitchEmployeeKey(row);
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          employeeName: row.receiverEmployee?.name || row.receiverName || 'Unassigned Receiver',
+          matchedAccount: row.receiverEmployee ? {
+            _id: String(row.receiverEmployee._id || ''),
+            embId: row.receiverEmployee.embId || '',
+            name: row.receiverEmployee.name || '',
+            division: row.receiverEmployee.division || '',
+            section: row.receiverEmployee.section || '',
+          } : null,
+          matchStatus: row.receiverMatchStatus || (row.receiverEmployee ? 'matched' : 'unmatched'),
+          agings: [], affected: 0, oldestStale: 0, latestValid: 0,
+          types: new Set(), statuses: new Set(),
+        });
+      }
+      const group = groups.get(key);
+      const aging = rowAgingDays(row, nowMs);
+      if (aging != null) group.agings.push(aging);
+      const glitch = detectGlitch(row, nowMs, agingThreshold);
+      const time = parseIisDateTime(row.transactionDate || row.dateLastActed || row.dateStarted);
+      if (time) group.latestValid = Math.max(group.latestValid, time);
+      const isAffected = glitch != null || (aging != null && aging >= agingThreshold);
+      if (isAffected) {
+        group.affected += 1;
+        if (time) group.oldestStale = group.oldestStale ? Math.min(group.oldestStale, time) : time;
+      }
+      if (glitch) group.types.add(glitch.type);
+      if (row.status) group.statuses.add(row.status);
+    });
+
+    let rows = [...groups.values()].map((group) => {
+      const avg = group.agings.length ? group.agings.reduce((sum, value) => sum + value, 0) / group.agings.length : 0;
+      const types = [...group.types];
+      return {
+        key: group.key,
+        employeeName: group.employeeName,
+        matchedAccount: group.matchedAccount,
+        matchStatus: group.matchStatus,
+        avgProcessingDays: Math.round(avg * 10) / 10,
+        affectedCount: group.affected,
+        oldestStaleDate: group.oldestStale ? toDateKey(group.oldestStale) : '',
+        latestValidDate: group.latestValid ? toDateKey(group.latestValid) : '',
+        glitchTypes: types.map((type) => ({ type, label: GLITCH_LABELS[type] || type })),
+        glitchReason: buildEmployeeGlitchReason(avg, group.affected, types, minAverageDays),
+        statuses: [...group.statuses],
+      };
+    }).filter((row) => row.avgProcessingDays >= minAverageDays && row.affectedCount > 0);
+
+    if (search) rows = rows.filter((row) => row.employeeName.toLowerCase().includes(search) || (row.matchedAccount?.embId || '').toLowerCase().includes(search));
+    if (employeeId) rows = rows.filter((row) => row.matchedAccount?._id === employeeId);
+    if (glitchType) rows = rows.filter((row) => row.glitchTypes.some((entry) => entry.type === glitchType));
+
+    rows.sort((left, right) => {
+      const leftValue = left[sortBy];
+      const rightValue = right[sortBy];
+      if (typeof leftValue === 'string' || typeof rightValue === 'string') {
+        return String(leftValue).localeCompare(String(rightValue)) * sortOrder;
+      }
+      return ((leftValue || 0) - (rightValue || 0)) * sortOrder;
+    });
+
+    const total = rows.length;
+    const paged = rows.slice((page - 1) * pageSize, page * pageSize);
+
+    const typeCounts = {};
+    rows.forEach((row) => row.glitchTypes.forEach((entry) => { typeCounts[entry.type] = (typeCounts[entry.type] || 0) + 1; }));
+
+    // Resolved glitches count (indexed field) for the summary badges.
+    const resolvedCount = await IISTransaction.countDocuments({ glitchResolved: true }).maxTimeMS(8000).catch(() => 0);
+
+    return res.json({
+      data: paged,
+      total,
+      page,
+      pageSize,
+      minAverageDays,
+      agingThreshold,
+      defaultThreshold: GLITCH_AVG_DAYS_THRESHOLD,
+      flaggedEmployees: total,
+      resolvedCount,
+      typeCounts: Object.entries(typeCounts).map(([type, count]) => ({ type, label: GLITCH_LABELS[type] || type, count })),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Lazy-loaded affected transactions for a single flagged employee (row expand).
+export const getIisGlitchEmployeeTransactions = async (req, res, next) => {
+  try {
+    const key = cleanText(req.query.employeeKey);
+    if (!key) return res.status(400).json({ message: 'employeeKey is required.' });
+    const agingThreshold = Math.max(1, parseInt(req.query.agingThreshold, 10) || GLITCH_AGING_DEFAULT);
+
+    const candidates = await loadGlitchCandidates();
+    const nowMs = Date.now();
+    const transactions = [];
+    candidates.forEach((row) => {
+      if (glitchEmployeeKey(row) !== key) return;
+      const aging = rowAgingDays(row, nowMs);
+      const glitch = detectGlitch(row, nowMs, agingThreshold);
+      const isAffected = glitch != null || (aging != null && aging >= agingThreshold);
+      if (!isAffected) return;
+      transactions.push({
+        ...toPublicTransaction(row),
+        agingDays: aging,
+        glitchType: glitch?.type || 'stale_open',
+        glitchLabel: GLITCH_LABELS[glitch?.type] || 'Stale open transaction',
+        glitchReason: glitch?.reason || `Open for ${aging ?? '?'} days without completion.`,
+      });
+    });
+    transactions.sort((left, right) => (right.agingDays || 0) - (left.agingDays || 0));
+    return res.json({ data: transactions, total: transactions.length });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const resolveIisGlitch = async (req, res, next) => {
+  try {
+    const justification = cleanText(req.body?.justification);
+    if (justification.length < 5) {
+      return res.status(400).json({ message: 'A justification of at least 5 characters is required to resolve a glitch.' });
+    }
+    const action = cleanText(req.body?.resolutionAction) || 'close';
+    const resolvedStatus = cleanText(req.body?.resolvedStatus) || 'Closed';
+
+    const transaction = await IISTransaction.findOne(idFilter(cleanText(req.params.id)));
+    if (!transaction) return res.status(404).json({ message: 'Transaction was not found.' });
+    if (transaction.glitchResolved) return res.status(400).json({ message: 'This glitch has already been resolved.' });
+
+    transaction.previousStatus = transaction.status || '';
+    transaction.status = resolvedStatus;
+    transaction.resolvedStatus = resolvedStatus;
+    transaction.resolutionAction = action;
+    transaction.resolutionJustification = justification;
+    transaction.resolvedBy = req.user?.email || req.user?.name || 'system';
+    transaction.resolvedAt = new Date();
+    transaction.glitchResolved = true;
+    await transaction.save();
+
+    invalidateIisDataCache();
+    invalidateGlitchCache();
+    logTransactionActivity(
+      req,
+      'iis_transactions.glitch_resolved',
+      `Resolved IIS glitch ${transaction.transactionNo || transaction.transactionKey} (${transaction.previousStatus || 'no status'} → ${resolvedStatus}).`,
+      {
+        transactionKey: transaction.transactionKey,
+        previousStatus: transaction.previousStatus,
+        resolvedStatus,
+        resolutionAction: action,
+        justification,
+      },
+      'warn',
+    );
+
+    return res.json({ data: toPublicTransaction(transaction.toObject()) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+
 
 const buildMonitoringFilterOptions = (rows = []) => ({
   types: [...new Set(rows.map((row) => row.employeeType).filter(Boolean))].sort(),

@@ -12,6 +12,7 @@ const PublicDashboardPage  = lazy(() => import('./pages/PublicDashboardPage.jsx'
 const IISMonitoringPage    = lazy(() => import('./pages/TableManagerPage.jsx'));
 const IISAccountsPage      = lazy(() => import('./pages/IISAccountsPage.jsx'));
 const IISTransactionsPage  = lazy(() => import('./pages/IISTransactionsPage.jsx'));
+const IISGlitchesPage      = lazy(() => import('./pages/IISGlitchesPage.jsx'));
 const SettingsPage         = lazy(() => import('./pages/SettingsPage.jsx'));
 const DeveloperManagerPage = lazy(() => import('./pages/DeveloperManagerPage.jsx'));
 
@@ -67,6 +68,7 @@ export default function App() {
           <Route path="table-manager" element={<Navigate to="/iis-monitoring" replace />} />
           <Route path="iis-accounts" element={<AccessRoute feature="page_iis_accounts"><Suspense fallback={<SkeletonPage />}><IISAccountsPage /></Suspense></AccessRoute>} />
           <Route path="iis-transactions" element={<AccessRoute feature="page_iis_transactions"><Suspense fallback={<SkeletonPage />}><IISTransactionsPage /></Suspense></AccessRoute>} />
+          <Route path="iis-glitches" element={<AccessRoute feature="page_iis_transactions"><Suspense fallback={<SkeletonPage />}><IISGlitchesPage /></Suspense></AccessRoute>} />
           <Route path="settings" element={<AccessRoute feature="page_settings"><Suspense fallback={<SkeletonPage />}><SettingsPage /></Suspense></AccessRoute>} />
           <Route
             path="developer"

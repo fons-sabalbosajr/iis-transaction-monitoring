@@ -51,6 +51,7 @@ import {
   attachTransactionsEmployeeMatches,
   buildReceiverGroups,
   formatDateTime,
+  formatDurationFromDays,
   initials,
   normalizeName,
   parseDateTime,
@@ -269,8 +270,22 @@ function ThreadChatFeed({ threads, resetKey }) {
 
 function ReceiverThreadModal({ group, open, onClose }) {
   const [modalSearch, setModalSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [modalType, setModalType] = useState([]);
   const [modalStatus, setModalStatus] = useState([]);
+  const [recordsPage, setRecordsPage] = useState(1);
+  const [recordsPageSize, setRecordsPageSize] = useState(10);
+
+  // Debounce the free-text search so filtering does not run on every keystroke.
+  useEffect(() => {
+    const handle = setTimeout(() => setDebouncedSearch(modalSearch), 300);
+    return () => clearTimeout(handle);
+  }, [modalSearch]);
+
+  // Reset to the first page whenever the active filters change.
+  useEffect(() => {
+    setRecordsPage(1);
+  }, [debouncedSearch, modalType, modalStatus, group?.key]);
 
   if (!group) return null;
   const latest = group.latest;
@@ -278,7 +293,7 @@ function ReceiverThreadModal({ group, open, onClose }) {
   const modalTypes = [...new Set(group.transactions.map((transaction) => transaction.type).filter(Boolean))].sort();
   const modalStatuses = [...new Set(group.transactions.map((transaction) => transaction.status).filter(Boolean))].sort();
   const filterRecord = (record) => {
-    const query = normalizeName(modalSearch);
+    const query = normalizeName(debouncedSearch);
     if (query) {
       const haystack = normalizeName([
         record.transactionNo,
@@ -287,7 +302,9 @@ function ReceiverThreadModal({ group, open, onClose }) {
         record.companyName,
         record.actionTaken,
         record.remarks,
-        record.sourceFile
+        record.sourceFile,
+        record.status,
+        record.dateLastActed,
       ].filter(Boolean).join(' '));
       if (!haystack.includes(query)) return false;
     }
@@ -300,7 +317,7 @@ function ReceiverThreadModal({ group, open, onClose }) {
     .map((thread) => ({ ...thread, records: thread.records.filter(filterRecord) }))
     .filter((thread) => thread.records.length > 0)
     .map((thread) => ({ ...thread, latest: sortTransactions(thread.records)[0] }));
-  const threadFilterKey = `${group.key}|${modalSearch}|${modalType.join(',')}|${modalStatus.join(',')}`;
+  const threadFilterKey = `${group.key}|${debouncedSearch}|${modalType.join(',')}|${modalStatus.join(',')}`;
 
   const senderCell = (record) => {
     const senderName = record.senderEmployee?.name || record.senderName || 'Unknown Sender';
@@ -330,6 +347,18 @@ function ReceiverThreadModal({ group, open, onClose }) {
       </div>
     ) },
     { title: 'Status', dataIndex: 'status', width: 110, render: (value) => value ? <Tag color={statusColor(value)}>{value}</Tag> : '-' },
+    { title: 'Match', dataIndex: 'receiverMatchStatus', width: 92, align: 'center', render: (value, record) => {
+      const status = value || (record.receiverEmployee ? 'matched' : 'unmatched');
+      if (status === 'review') {
+        return (
+          <Tooltip title={`Low-confidence match${record.receiverMatchConfidence != null ? ` (${Math.round(record.receiverMatchConfidence * 100)}%)` : ''} — please verify.`}>
+            <Tag color="gold" style={{ fontSize: 9, margin: 0 }}>Review</Tag>
+          </Tooltip>
+        );
+      }
+      if (status === 'unmatched') return <Tag color="orange" style={{ fontSize: 9, margin: 0 }}>Unmatched</Tag>;
+      return <Tag color="green" style={{ fontSize: 9, margin: 0 }}>OK</Tag>;
+    } },
     { title: 'Last Acted', dataIndex: 'dateLastActed', width: 140, render: (value, record) => <Text style={{ fontSize: 10 }}>{formatDateTime(value || record.dateStarted)}</Text> }
   ];
 
@@ -348,12 +377,16 @@ function ReceiverThreadModal({ group, open, onClose }) {
           rowKey={(record) => record.id || record.transactionKey}
           dataSource={filteredRecords}
           columns={recordColumns}
-          scroll={{ x: 860, y: 360 }}
+          scroll={{ x: 960, y: 360 }}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={debouncedSearch || modalType.length || modalStatus.length ? 'No messages match the current filters' : 'No messages for this receiver'} /> }}
           pagination={{
-            pageSize: 8,
+            current: recordsPage,
+            pageSize: recordsPageSize,
             showSizeChanger: true,
-            pageSizeOptions: ['8', '16', '32', '50'],
+            pageSizeOptions: ['10', '20', '50', '100'],
+            size: 'small',
             showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} message${total === 1 ? '' : 's'}`,
+            onChange: (nextPage, nextSize) => { setRecordsPage(nextPage); setRecordsPageSize(nextSize); },
           }}
         />
       )
@@ -388,6 +421,11 @@ function ReceiverThreadModal({ group, open, onClose }) {
                   <Tag color={group.receiverEmployee ? 'green' : 'orange'} style={{ fontSize: 10, marginTop: 5 }}>
                     {group.receiverEmployee ? 'Matched Employee' : 'Unmatched'}
                   </Tag>
+                  {group.needsReview && (
+                    <Tooltip title="Some transactions matched this receiver with low confidence. Verify they belong to this employee.">
+                      <Tag color="gold" icon={<UserSwitchOutlined />} style={{ fontSize: 10, marginTop: 5 }}>Needs Review</Tag>
+                    </Tooltip>
+                  )}
                 </div>
               </Space>
             </Card>
@@ -598,6 +636,7 @@ export default function IISTransactionsPage() {
     if (!isWithinLastActedRange(group.latest, lastActedRange)) return false;
     if (matchFilter === 'matched' && !group.receiverEmployee) return false;
     if (matchFilter === 'unmatched' && group.receiverEmployee) return false;
+    if (matchFilter === 'review' && !group.needsReview) return false;
     return true;
   }), [lastActedRange, matchFilter, receiverGroups, search, statusFilter, typeFilter]);
 
@@ -663,6 +702,13 @@ export default function IISTransactionsPage() {
     .map((employee) => ({
       value: String(employee._id),
       label: `${employee.name}${employee.embId ? ` - ${employee.embId}` : ''}${employee.division ? ` - ${employee.division}` : ''}`,
+      searchText: normalizeName([
+        employee.name,
+        employee.embId,
+        employee.email,
+        employee.division,
+        employee.section,
+      ].filter(Boolean).join(' ')),
       employee,
     }))
     .sort((left, right) => left.label.localeCompare(right.label)), [personnelRows]);
@@ -745,7 +791,13 @@ export default function IISTransactionsPage() {
         };
         const nextGroups = receiverGroupRows.map((group) => (
           group.key === matchGroup.key
-            ? { ...group, receiverName: matchedEmployee.name || group.receiverName, receiverEmployee: matchedEmployee }
+            ? {
+              ...group,
+              receiverName: matchedEmployee.name || group.receiverName,
+              receiverEmployee: matchedEmployee,
+              needsReview: false,
+              matchStatus: 'matched',
+            }
             : group
         ));
         setReceiverGroupRows(nextGroups);
@@ -790,9 +842,14 @@ export default function IISTransactionsPage() {
       sorter: (a, b) => ((a._summary?.avgDays ?? -1) - (b._summary?.avgDays ?? -1)),
       render: (_, rec) => {
         const days = rec._summary?.avgDays ?? null;
-        if (days === null) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
-        const color = days <= 7 ? 'success' : days <= 30 ? 'warning' : 'error';
-        return <Tag color={color} style={{ fontSize: 11, fontWeight: 600 }}>{days}d</Tag>;
+        if (days === null || !Number.isFinite(Number(days))) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
+        const numeric = Number(days);
+        const color = numeric <= 7 ? 'success' : numeric <= 30 ? 'warning' : 'error';
+        return (
+          <Tooltip title={`${numeric.toFixed(2)} days`}>
+            <Tag color={color} style={{ fontSize: 11, fontWeight: 600 }}>{formatDurationFromDays(numeric)}</Tag>
+          </Tooltip>
+        );
       },
     },
     canViewThreads && {
@@ -973,7 +1030,14 @@ export default function IISTransactionsPage() {
         <Space>
           <Avatar icon={!group.receiverName ? <UserOutlined /> : undefined}>{group.receiverName ? initials(group.receiverName) : null}</Avatar>
           <div>
-            <Text strong>{group.receiverName}</Text>
+            <Space size={6}>
+              <Text strong>{group.receiverName}</Text>
+              {group.needsReview && (
+                <Tooltip title="One or more transactions have a low-confidence employee match. Verify the receiver is attached to the correct account.">
+                  <Tag color="gold" icon={<UserSwitchOutlined />} style={{ fontSize: 9, margin: 0 }}>Review</Tag>
+                </Tooltip>
+              )}
+            </Space>
             <div>
               {group.receiverEmployee ? (
                 <Text type="secondary" style={{ fontSize: 11 }}>{group.receiverEmployee.embId || 'Matched employee'} - {group.receiverEmployee.division || 'No division'}</Text>
@@ -1064,9 +1128,14 @@ export default function IISTransactionsPage() {
   ];
 
   const avgDaysTag = (days) => {
-    if (days === null) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
-    const color = days <= 7 ? 'success' : days <= 30 ? 'warning' : 'error';
-    return <Tag color={color} style={{ fontSize: 11, fontWeight: 600 }}>{days}d</Tag>;
+    if (days === null || days === undefined || !Number.isFinite(Number(days))) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
+    const numeric = Number(days);
+    const color = numeric <= 7 ? 'success' : numeric <= 30 ? 'warning' : 'error';
+    return (
+      <Tooltip title={`${numeric.toFixed(2)} days`}>
+        <Tag color={color} style={{ fontSize: 11, fontWeight: 600 }}>{formatDurationFromDays(numeric)}</Tag>
+      </Tooltip>
+    );
   };
 
   const summaryColumns = [
@@ -1183,7 +1252,8 @@ export default function IISTransactionsPage() {
             options={[
               { label: 'All', value: 'all' },
               { label: 'Matched', value: 'matched', icon: <UserSwitchOutlined /> },
-              { label: 'Unmatched', value: 'unmatched', icon: <UserOutlined /> }
+              { label: 'Unmatched', value: 'unmatched', icon: <UserOutlined /> },
+              { label: 'Review', value: 'review', icon: <UserSwitchOutlined /> }
             ]}
           />
           <Button className="transaction-filter-reset" icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
@@ -1382,18 +1452,33 @@ export default function IISTransactionsPage() {
           <Alert
             type="info"
             showIcon
-            title={matchGroup?.receiverName || 'Unmatched receiver'}
+            message={matchGroup?.receiverName || 'Unmatched receiver'}
             description={`This will update every iis-data row for ${matchGroup?.rawReceiverNames?.join(', ') || matchGroup?.receiverName || ''} to use the selected HRPMS employee profile.`}
           />
           <Select
             showSearch
             allowClear
-            placeholder="Select existing HRPMS employee"
+            placeholder="Search & select an HRPMS employee (name, EMB ID, email)"
             value={matchEmployeeId}
             onChange={setMatchEmployeeId}
             options={employeeOptions}
-            optionFilterProp="label"
+            optionLabelProp="label"
+            filterOption={(input, option) => (option?.searchText || '').includes(normalizeName(input))}
+            optionRender={(option) => {
+              const employee = option.data?.employee || {};
+              return (
+                <div className="match-receiver-option">
+                  <Text strong style={{ fontSize: 12 }}>{employee.name}</Text>
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    {[employee.embId, employee.division, employee.section].filter(Boolean).join(' · ') || 'HRPMS employee'}
+                  </Text>
+                </div>
+              );
+            }}
             loading={matchOptionsLoading}
+            popupMatchSelectWidth={false}
+            listHeight={320}
+            getPopupContainer={(trigger) => trigger.parentElement}
             notFoundContent={matchOptionsLoading ? 'Loading employees...' : 'No HRPMS employees found'}
             style={{ width: '100%' }}
           />

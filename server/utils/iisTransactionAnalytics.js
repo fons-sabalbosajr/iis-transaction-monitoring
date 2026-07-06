@@ -19,6 +19,12 @@ const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim(
 export const normalizePersonKey = (value = '') =>
   cleanText(value).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
+// Name suffixes and lone middle initials are dropped so matching focuses on the
+// significant first/last name tokens (handles "Jr", "III", middle initials).
+const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v']);
+const meaningfulNameTokens = (normalized = '') =>
+  String(normalized).split(' ').filter((token) => token.length > 1 && !NAME_SUFFIXES.has(token));
+
 const normalizeIdentity = (value = '') => normalizePersonKey(value).replace(/\s+/g, '');
 
 const toNumber = (value) => {
@@ -62,7 +68,7 @@ export const buildPersonnelIndex = (personnel = []) => {
       employee,
       identityKeys,
       normalizedNames,
-      tokens: normalizedName.split(' ').filter((token) => token.length > 1),
+      tokens: meaningfulNameTokens(normalizedName),
     };
 
     identityKeys.forEach((key) => {
@@ -95,7 +101,7 @@ export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
   const exactNameMatch = personnelIndex.byNormalizedName.get(normalizedName);
   if (exactNameMatch) return exactNameMatch;
 
-  const rowTokens = normalizedName.split(' ').filter((token) => token.length > 1);
+  const rowTokens = meaningfulNameTokens(normalizedName);
   if (rowTokens.length === 0) return null;
 
   let best = null;
@@ -115,6 +121,16 @@ export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
 export const parseIisDateTime = (value) => {
   const text = cleanText(value);
   if (!text) return 0;
+
+  // Excel serial date (pure number). Epoch 1899-12-30, range guarded ~1900-2119.
+  if (/^\d{1,6}(\.\d+)?$/.test(text)) {
+    const serial = Number(text);
+    if (serial >= 60 && serial <= 80000) {
+      const ms = Date.UTC(1899, 11, 30) + Math.round(serial * 86400000);
+      const d = new Date(ms);
+      return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    }
+  }
 
   const iso = text.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
@@ -167,6 +183,16 @@ export const selectLatestUploadBatch = (transactions = [], maxGapMs = UPLOAD_WAV
 export const shouldUseLatestUploadBatch = (analytics = {}, baselineTotal = 0, baselineTime = 0) => {
   const batch = analytics.latestUploadBatch || {};
   if (!batch.count || !batch.endTime) return false;
+  // Recency wins over relative size: if the imported raw data contains
+  // transactions dated AFTER the workbook snapshot (and not implausibly in the
+  // future), it is genuinely newer, so reflect it on the dashboard/monitoring
+  // even when the batch is smaller than the previous full weekly extract.
+  const futureCap = Date.now() + 2 * MS_PER_DAY;
+  if (baselineTime && analytics.latestDataTime
+    && analytics.latestDataTime > baselineTime
+    && analytics.latestDataTime <= futureCap) {
+    return true;
+  }
   if (baselineTime && batch.endTime <= baselineTime) return false;
   if (!baselineTotal) return true;
   return batch.count >= baselineTotal * MIN_UPLOAD_BATCH_BASELINE_RATIO;
@@ -343,9 +369,11 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
 
   const preparedRows = allPreparedRows;
 
+  const futureDataCap = Date.now() + 2 * MS_PER_DAY;
   preparedRows.forEach(({ dataTime }) => {
     earliestDataTime = earliestDataTime ? Math.min(earliestDataTime, dataTime) : dataTime;
-    latestDataTime = Math.max(latestDataTime, dataTime);
+    // Ignore implausible future-dated rows when determining the latest window.
+    if (dataTime <= futureDataCap) latestDataTime = Math.max(latestDataTime, dataTime);
   });
 
   const weeklyWindows = buildWeeklyWindows(latestDataTime, earliestDataTime);
@@ -383,8 +411,13 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   preparedRows.forEach(({ transaction, profile, dataTime }) => {
     const receiver = ensureReceiver(profile);
 
+    // Historical pending: a still-pending transaction was pending on any past
+    // window whose end date is on/after the date it was received (dateStarted).
+    // Using the received date (not the last-acted date) prevents past windows
+    // from being under/over-counted with the current pending snapshot.
+    const receivedTime = parseIisDateTime(transaction.dateStarted) || dataTime;
     includedWeeklyWindows.forEach((window) => {
-      if (dataTime > window.end) return;
+      if (receivedTime > window.end) return;
       receiver.weeklyCounts.set(window.key, (receiver.weeklyCounts.get(window.key) || 0) + 1);
     });
 

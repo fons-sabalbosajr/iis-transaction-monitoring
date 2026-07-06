@@ -4351,6 +4351,18 @@ body.theme-dark .upload-dragger-zone .ant-upload.ant-upload-drag {
   border-color: rgba(var(--primary-rgb, 56, 189, 248), 0.28);
 }
 
+/* Upload preview: rows whose transaction date could not be parsed */
+.upload-row-invalid-date > td {
+  background: rgba(250, 173, 20, 0.12) !important;
+}
+.upload-row-invalid-date:hover > td {
+  background: rgba(250, 173, 20, 0.2) !important;
+}
+[data-theme="dark"] .upload-row-invalid-date > td,
+body.theme-dark .upload-row-invalid-date > td {
+  background: rgba(250, 173, 20, 0.16) !important;
+}
+
 .transaction-upload-picker {
   align-items: center;
   background: rgba(var(--primary-rgb, 22, 119, 255), 0.055);
@@ -5311,5 +5323,267 @@ body.theme-dark .dashboard-health-card .ant-card-head-title {
 body.theme-dark {
   --app-text-primary: #e4e6eb;
   --app-text-secondary: #b0b3b8;
+}
+
+/* ================================================================
+   Match Receiver modal — HR-PMS employee dropdown option
+   ================================================================ */
+.match-receiver-option {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.25;
+  padding: 2px 0;
+}
+
+/* Keep the Select popup above the modal and never clipped by its body. */
+.ant-modal .ant-select-dropdown {
+  z-index: 1100;
+}
+
+/* ================================================================
+   IIS Monitoring modal tables — corporate scrollbars (scoped)
+   Applies only to tables inside the monitoring detail modal so the
+   rest of the app keeps native scrollbars. Works in Chromium + Firefox.
+   ================================================================ */
+.monitoring-detail-modal .ant-table-body,
+.monitoring-detail-modal .ant-table-content,
+.monitoring-modal-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(15, 23, 42, 0.28) transparent;
+}
+.monitoring-detail-modal .ant-table-body::-webkit-scrollbar,
+.monitoring-detail-modal .ant-table-content::-webkit-scrollbar,
+.monitoring-modal-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.monitoring-detail-modal .ant-table-body::-webkit-scrollbar-track,
+.monitoring-detail-modal .ant-table-content::-webkit-scrollbar-track,
+.monitoring-modal-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 8px;
+}
+.monitoring-detail-modal .ant-table-body::-webkit-scrollbar-thumb,
+.monitoring-detail-modal .ant-table-content::-webkit-scrollbar-thumb,
+.monitoring-modal-scroll::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.28);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.monitoring-detail-modal .ant-table-body::-webkit-scrollbar-thumb:hover,
+.monitoring-detail-modal .ant-table-content::-webkit-scrollbar-thumb:hover,
+.monitoring-modal-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--primary-rgb, 22, 119, 255), 0.55);
+  background-clip: padding-box;
+}
+/* Keep sticky headers readable above the scrolled body. */
+.monitoring-detail-modal .ant-table-thead > tr > th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+[data-theme="dark"] .monitoring-detail-modal .ant-table-body,
+body.theme-dark .monitoring-detail-modal .ant-table-body,
+[data-theme="dark"] .monitoring-detail-modal .ant-table-content,
+body.theme-dark .monitoring-detail-modal .ant-table-content,
+[data-theme="dark"] .monitoring-modal-scroll,
+body.theme-dark .monitoring-modal-scroll {
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+[data-theme="dark"] .monitoring-detail-modal .ant-table-body::-webkit-scrollbar-thumb,
+body.theme-dark .monitoring-detail-modal .ant-table-body::-webkit-scrollbar-thumb,
+[data-theme="dark"] .monitoring-detail-modal .ant-table-content::-webkit-scrollbar-thumb,
+body.theme-dark .monitoring-detail-modal .ant-table-content::-webkit-scrollbar-thumb,
+[data-theme="dark"] .monitoring-modal-scroll::-webkit-scrollbar-thumb,
+body.theme-dark .monitoring-modal-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.26);
+  background-clip: padding-box;
+}
+
+/* ================================================================
+   Settings page — corporate hero + framed tabs (Objective D)
+   ================================================================ */.settings-hero {
+  align-items: center;
+  background: linear-gradient(135deg, #12213a 0%, #155e75 58%, #0f766e 100%);
+  border-radius: 12px;
+  color: #fff;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 16px;
+  overflow: hidden;
+  padding: clamp(18px, 3vw, 26px) clamp(18px, 3vw, 30px);
+  position: relative;
+}
+
+.settings-hero::after {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 30px 30px;
+  content: '';
+  inset: 0;
+  opacity: 0.5;
+  pointer-events: none;
+  position: absolute;
+}
+
+.settings-hero-icon {
+  align-items: center;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 14px;
+  display: flex;
+  flex-shrink: 0;
+  font-size: 26px;
+  height: 58px;
+  justify-content: center;
+  position: relative;
+  width: 58px;
+  z-index: 1;
+}
+
+.settings-hero-copy {
+  flex: 1 1 320px;
+  min-width: 0;
+  position: relative;
+  z-index: 1;
+}
+
+.settings-hero-eyebrow {
+  color: rgba(255, 255, 255, 0.72);
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.settings-hero-title {
+  color: #fff !important;
+  margin: 2px 0 4px !important;
+}
+
+.settings-hero-subtitle {
+  color: rgba(255, 255, 255, 0.82);
+  display: block;
+  font-size: 12.5px;
+  max-width: 640px;
+}
+
+.settings-hero-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: relative;
+  z-index: 1;
+}
+
+.settings-hero-tag {
+  margin: 0;
+}
+
+.settings-access-alert {
+  margin-bottom: 12px;
+}
+
+.settings-tabs-card {
+  border-radius: 12px;
+}
+
+.settings-tabs-card .ant-tabs-nav {
+  margin-bottom: 12px;
+}
+
+@media (max-width: 576px) {
+  .settings-hero {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .settings-hero-meta {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
+
+/* ================================================================
+   Responsive hardening (global) — prevents overflow at every size
+   ================================================================ */
+/* No element should ever force the whole page to scroll sideways. */
+html,
+body,
+#root {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+/* Any modal is capped to the viewport on ALL screen sizes, so wide
+   modals (e.g. the 1300px employee profile) never overflow tablets. */
+.ant-modal {
+  max-width: calc(100vw - 32px);
+}
+
+/* Media/embeds and pre blocks stay inside their container. */
+.page-content img,
+.page-content svg,
+.page-content video,
+.page-content canvas {
+  max-width: 100%;
+}
+
+/* Tablet band (≤ 991px): keep large modals usable and tables scrollable. */
+@media (max-width: 991px) {
+  .ant-modal {
+    max-width: calc(100vw - 24px);
+    margin: 12px auto;
+  }
+
+  .ant-modal-body {
+    overflow-x: auto;
+  }
+
+  /* Multi-column button groups wrap rather than push content off-screen. */
+  .page-content .ant-space-horizontal {
+    row-gap: 8px;
+  }
+}
+
+/* Small tablets / large phones (≤ 768px): tighten shell padding. */
+@media (max-width: 768px) {
+  .page-content {
+    padding: 14px;
+  }
+
+  /* Filter/toolbar rows: let AntD Space + buttons stack cleanly. */
+  .page-content .ant-space-horizontal {
+    flex-wrap: wrap;
+  }
+
+  /* Full-width primary action buttons read better on narrow screens. */
+  .page-content .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+}
+
+/* Phones (≤ 576px): compact spacing + full-width form controls. */
+@media (max-width: 576px) {
+  .page-content {
+    padding: 10px;
+  }
+
+  .page-content .ant-picker-range,
+  .page-content .ant-select:not(.ant-select-sm):not(.ant-pagination-options-size-changer),
+  .page-content .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-sm) {
+    width: 100% !important;
+  }
+
+  .dashboard-footer-inner {
+    justify-content: center;
+    text-align: center;
+  }
 }
 

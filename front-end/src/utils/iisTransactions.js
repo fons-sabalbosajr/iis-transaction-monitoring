@@ -56,11 +56,82 @@ const parseNumber = (value) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-export const parseDateTime = (value) => {
+// Excel serial dates are counted from 1899-12-30 (Lotus 1900 leap-year bug compatible).
+const EXCEL_DATE_EPOCH_MS = Date.UTC(1899, 11, 30);
+const MS_PER_DAY = 86400000;
+
+// Robustly parse an IIS transaction date coming from any Excel/text source into a
+// UTC millisecond timestamp. Handles: Date objects, Excel serial numbers,
+// YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY, and free-text dates. Returns null when unparseable.
+const parseIisTimestamp = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.getTime();
   const text = compactText(value);
-  if (!text) return 0;
-  const timestamp = Date.parse(text);
-  return Number.isNaN(timestamp) ? 0 : timestamp;
+  if (!text) return null;
+
+  // Excel serial date (pure number, no separators). Range guards ~1900-2119.
+  if (/^\d{1,6}(\.\d+)?$/.test(text)) {
+    const serial = Number(text);
+    if (serial >= 60 && serial <= 80000) {
+      return EXCEL_DATE_EPOCH_MS + Math.round(serial * MS_PER_DAY);
+    }
+  }
+
+  // ISO-like: YYYY-MM-DD or YYYY/MM/DD with optional time.
+  const isoMatch = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (isoMatch) {
+    const [, y, mo, d, h = '0', mi = '0', s = '0'] = isoMatch;
+    const ms = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
+    return Number.isNaN(ms) ? null : ms;
+  }
+
+  // Slash/dash numeric: DD/MM/YYYY or MM/DD/YYYY with optional time + AM/PM.
+  const dmy = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:[ ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?/);
+  if (dmy) {
+    const a = Number(dmy[1]);
+    const b = Number(dmy[2]);
+    let year = Number(dmy[3]);
+    if (year < 100) year += 2000;
+    let month;
+    let day;
+    if (a > 12 && b <= 12) { day = a; month = b; }        // unambiguous DD/MM
+    else if (b > 12 && a <= 12) { month = a; day = b; }   // unambiguous MM/DD
+    else { month = a; day = b; }                          // ambiguous -> US MM/DD (existing behaviour)
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      let hour = dmy[4] ? Number(dmy[4]) : 0;
+      const minute = dmy[5] ? Number(dmy[5]) : 0;
+      const second = dmy[6] ? Number(dmy[6]) : 0;
+      const ampm = (dmy[7] || '').toLowerCase();
+      if (ampm === 'pm' && hour < 12) hour += 12;
+      if (ampm === 'am' && hour === 12) hour = 0;
+      return Date.UTC(year, month - 1, day, hour, minute, second);
+    }
+  }
+
+  // Free-text fallback (e.g. "May 28, 2026"). Rebuild from the local calendar
+  // date so timezone offsets never shift the day.
+  const parsed = Date.parse(text);
+  if (!Number.isNaN(parsed)) {
+    const d = new Date(parsed);
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds());
+  }
+  return null;
+};
+
+// Canonicalise a transaction date to a stable day-level key (YYYY-MM-DD).
+// Used for de-duplication and comparisons so different input formats collapse
+// to the same value. Returns { ok, time (UTC ms at day start), canonical }.
+export const normalizeIisDate = (value) => {
+  const ms = parseIisTimestamp(value);
+  if (ms === null) return { ok: false, time: 0, canonical: '' };
+  const d = new Date(ms);
+  const dayMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return { ok: true, time: dayMs, canonical: new Date(dayMs).toISOString().slice(0, 10) };
+};
+
+export const parseDateTime = (value) => {
+  const ms = parseIisTimestamp(value);
+  return ms === null ? 0 : ms;
 };
 
 export const formatDateTime = (value) => {
@@ -68,6 +139,59 @@ export const formatDateTime = (value) => {
   if (!timestamp) return compactText(value) || '-';
   return new Date(timestamp).toLocaleString();
 };
+
+// Render a decimal-day duration (e.g. average processing time) as a readable
+// "X day(s) Y hr(s)" string. Keeps the numeric value for computation elsewhere.
+// Examples: 1.5 -> "1 day 12 hrs", 0.25 -> "6 hrs", 2 -> "2 days", 0.04 -> "1 hr".
+export const formatDurationFromDays = (decimalDays) => {
+  const value = Number(decimalDays);
+  if (!Number.isFinite(value) || value < 0) return '—';
+  const totalHours = Math.round(value * 24);
+  if (totalHours === 0) return '0 hrs';
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  const dayPart = days > 0 ? `${days} day${days === 1 ? '' : 's'}` : '';
+  const hourPart = hours > 0 ? `${hours} hr${hours === 1 ? '' : 's'}` : '';
+  return [dayPart, hourPart].filter(Boolean).join(' ') || '0 hrs';
+};
+
+// Alias used in some views for readability.
+export const formatAverageDays = (decimalDays) => formatDurationFromDays(decimalDays);
+
+// HR-PMS employment statuses that mean the employee is no longer active and
+// should be shown under "Resigned Employees" rather than the active monitoring
+// table. Source of truth is the HR-PMS/Account status field.
+const INACTIVE_STATUS_RE = /(resign|inactive|separat|retire|terminat|awol|dropped|end\s*of\s*contract|not\s*renewed)/i;
+export const isInactiveEmployeeStatus = (status) => INACTIVE_STATUS_RE.test(String(status || ''));
+export const isActiveEmployeeStatus = (status) => {
+  const text = String(status || '').trim();
+  if (!text) return false; // unknown status is not treated as active
+  return !INACTIVE_STATUS_RE.test(text);
+};
+
+// ── Historical pending logic ───────────────────────────────────────
+// A transaction is pending "as of" a target date when it was received/started
+// on or before that date AND had not been completed on or before that date.
+// Rule: received date is INCLUSIVE (pending on the received day); completion
+// date is EXCLUSIVE (no longer pending on the completion day). A transaction
+// that is still open (no completion date) is pending on every date from its
+// received date up to the reporting date. Dates are normalized to day-level
+// UTC before comparison to avoid string comparison and off-by-one timezone bugs.
+export const isPendingAsOfDate = (transaction, targetDate) => {
+  const target = normalizeIisDate(targetDate).time;
+  if (!target) return false;
+  const received = normalizeIisDate(transaction?.dateStarted || transaction?.dateReceived).time
+    || normalizeIisDate(transaction?.dateLastActed).time;
+  if (!received || received > target) return false; // not yet received by target date
+  const completed = normalizeIisDate(
+    transaction?.completedDate || transaction?.dateCompleted || transaction?.closedDate || transaction?.actedUponDate,
+  ).time;
+  if (completed && completed <= target) return false; // completed on/before -> not pending
+  return true;
+};
+
+export const calculateHistoricalPendingCount = (transactions = [], targetDate) =>
+  (transactions || []).reduce((count, transaction) => (isPendingAsOfDate(transaction, targetDate) ? count + 1 : count), 0);
 
 export const compactEmployee = (employee) => employee ? {
   _id: employee._id,
@@ -81,46 +205,145 @@ export const compactEmployee = (employee) => employee ? {
 
 const buildEmployeeIndex = (employees) => employees.map((employee) => ({
   employee,
-  normalized: normalizeName(employee.name),
-  tokens: normalizeName(employee.name).split(' ').filter((token) => token.length > 1)
+  normalized: normalizeName(canonicalNameForm(employee.name)),
+  tokens: normalizeName(employee.name).split(' ').filter((token) => token.length > 1),
+  coreTokens: nameTokens(employee.name)
 }));
 
-const findEmployeeByName = (name, employeeIndex) => {
-  const normalized = normalizeName(name);
-  if (!normalized) return null;
+// ── Employee name matching with confidence scoring ─────────────────
+const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v']);
+// Auto-attach threshold preserves the previous 0.66 behaviour so existing
+// dashboard grouping is unchanged; high-confidence >= 0.85 is a clean match.
+const AUTO_ATTACH_MIN = 0.66;
+const HIGH_CONFIDENCE = 0.85;
+
+// Reorder "Last, First M." -> "First M Last" so reversed exports still match.
+const canonicalNameForm = (value = '') => {
+  const raw = String(value || '').trim();
+  if (raw.includes(',')) {
+    const [last, ...rest] = raw.split(',');
+    return `${rest.join(' ')} ${last}`.replace(/\s+/g, ' ').trim();
+  }
+  return raw;
+};
+
+// Significant tokens: drop suffixes and lone middle initials for core matching.
+const nameTokens = (value = '') => normalizeName(canonicalNameForm(value))
+  .split(' ')
+  .filter((token) => token.length > 1 && !NAME_SUFFIXES.has(token));
+
+const tokenOverlap = (queryTokens, entryTokens) => {
+  if (!queryTokens.length || !entryTokens.length) return 0;
+  const entrySet = new Set(entryTokens);
+  const matched = queryTokens.filter((token) => entrySet.has(token)).length;
+  return matched / Math.max(queryTokens.length, entryTokens.length);
+};
+
+// Returns { employee, confidence (0-1), strategy, ambiguous }.
+export const matchEmployee = (name, employeeIndex) => {
+  const canonical = canonicalNameForm(name);
+  const normalized = normalizeName(canonical);
+  if (!normalized) return { employee: null, confidence: 0, strategy: 'none', ambiguous: false };
+
   const exact = employeeIndex.find((entry) => entry.normalized === normalized);
-  if (exact) return exact.employee;
-  const tokens = normalized.split(' ').filter((token) => token.length > 1);
-  if (tokens.length === 0) return null;
-  let best = null;
-  let bestScore = 0;
-  employeeIndex.forEach((entry) => {
-    const matched = tokens.filter((token) => entry.tokens.includes(token)).length;
-    const score = matched / Math.max(tokens.length, entry.tokens.length || 1);
-    if (score > bestScore) {
-      best = entry.employee;
-      bestScore = score;
-    }
-  });
-  return bestScore >= 0.66 ? best : null;
+  if (exact) return { employee: exact.employee, confidence: 1, strategy: 'exact', ambiguous: false };
+
+  const queryTokens = nameTokens(canonical);
+  if (queryTokens.length === 0) return { employee: null, confidence: 0, strategy: 'none', ambiguous: false };
+  const queryFirst = queryTokens[0];
+  const queryLast = queryTokens[queryTokens.length - 1];
+
+  const scored = employeeIndex
+    .map((entry) => {
+      const entryTokens = entry.coreTokens;
+      if (!entryTokens.length) return { employee: entry.employee, confidence: 0, strategy: 'none' };
+      const entryFirst = entryTokens[0];
+      const entryLast = entryTokens[entryTokens.length - 1];
+      let confidence = tokenOverlap(queryTokens, entryTokens);
+      let strategy = 'fuzzy';
+      if (entryTokens.includes(queryFirst) && entryTokens.includes(queryLast) && queryFirst !== queryLast) {
+        if (0.9 > confidence) { confidence = 0.9; strategy = 'first-last'; }
+      } else if (entryLast === queryLast && queryLast) {
+        if (0.55 > confidence) { confidence = 0.55; strategy = 'last-only'; }
+      } else if (entryFirst === queryFirst && queryFirst) {
+        if (0.5 > confidence) { confidence = 0.5; strategy = 'first-only'; }
+      }
+      return { employee: entry.employee, confidence, strategy };
+    })
+    .sort((left, right) => right.confidence - left.confidence);
+
+  const best = scored[0] || { employee: null, confidence: 0, strategy: 'none' };
+  const runnerUp = scored[1];
+  const ambiguous = Boolean(
+    runnerUp
+    && best.employee && runnerUp.employee
+    && String(best.employee._id) !== String(runnerUp.employee._id)
+    && runnerUp.confidence >= 0.5
+    && best.confidence - runnerUp.confidence < 0.1
+  );
+  return { ...best, ambiguous };
+};
+
+// Decide the review status for a matched name.
+const resolveMatchStatus = (name, result, attachedEmployee) => {
+  if (!name || !String(name).trim()) return 'unmatched';
+  if (!attachedEmployee) return result.confidence >= 0.5 ? 'review' : 'unmatched';
+  if (result.ambiguous) return 'review';
+  if (result.confidence >= HIGH_CONFIDENCE && result.strategy !== 'last-only' && result.strategy !== 'first-only') return 'matched';
+  return 'review';
+};
+
+const buildNameMatchMeta = (name, employeeIndex) => {
+  const result = matchEmployee(name, employeeIndex);
+  const attached = result.confidence >= AUTO_ATTACH_MIN ? result.employee : null;
+  const status = resolveMatchStatus(name, result, attached);
+  return {
+    employee: compactEmployee(attached),
+    confidence: Math.round(result.confidence * 100) / 100,
+    strategy: result.strategy,
+    status,
+    suggestion: (!attached && result.employee && result.confidence >= 0.5)
+      ? { _id: String(result.employee._id), name: result.employee.name, confidence: Math.round(result.confidence * 100) / 100 }
+      : null,
+  };
 };
 
 export const attachEmployeeMatches = (transaction, employees) => {
   const employeeIndex = buildEmployeeIndex(employees);
+  const receiver = buildNameMatchMeta(transaction.receiverName, employeeIndex);
+  const sender = buildNameMatchMeta(transaction.senderName, employeeIndex);
   return {
     ...transaction,
-    senderEmployee: compactEmployee(findEmployeeByName(transaction.senderName, employeeIndex)),
-    receiverEmployee: compactEmployee(findEmployeeByName(transaction.receiverName, employeeIndex))
+    senderEmployee: sender.employee,
+    receiverEmployee: receiver.employee,
+    receiverMatchStatus: receiver.status,
+    receiverMatchConfidence: receiver.confidence,
+    receiverMatchSuggestion: receiver.suggestion,
+    senderMatchStatus: sender.status,
+    senderMatchConfidence: sender.confidence,
   };
 };
 
 export const attachTransactionsEmployeeMatches = (transactions = [], employees = []) => {
   const employeeIndex = buildEmployeeIndex(employees);
-  return transactions.map((transaction) => ({
-    ...transaction,
-    senderEmployee: transaction.senderEmployee || compactEmployee(findEmployeeByName(transaction.senderName, employeeIndex)),
-    receiverEmployee: transaction.receiverEmployee || compactEmployee(findEmployeeByName(transaction.receiverName, employeeIndex))
-  }));
+  return transactions.map((transaction) => {
+    const needsReceiver = !transaction.receiverEmployee;
+    const needsSender = !transaction.senderEmployee;
+    // Already fully resolved (matched employees + status from server): keep as-is.
+    if (!needsReceiver && !needsSender && transaction.receiverMatchStatus) return transaction;
+    const receiver = needsReceiver ? buildNameMatchMeta(transaction.receiverName, employeeIndex) : null;
+    const sender = needsSender ? buildNameMatchMeta(transaction.senderName, employeeIndex) : null;
+    return {
+      ...transaction,
+      senderEmployee: transaction.senderEmployee || sender?.employee || null,
+      receiverEmployee: transaction.receiverEmployee || receiver?.employee || null,
+      receiverMatchStatus: transaction.receiverMatchStatus || (receiver ? receiver.status : (transaction.receiverEmployee ? 'matched' : undefined)),
+      receiverMatchConfidence: transaction.receiverMatchConfidence ?? receiver?.confidence,
+      receiverMatchSuggestion: transaction.receiverMatchSuggestion || receiver?.suggestion,
+      senderMatchStatus: transaction.senderMatchStatus || (sender ? sender.status : (transaction.senderEmployee ? 'matched' : undefined)),
+      senderMatchConfidence: transaction.senderMatchConfidence ?? sender?.confidence,
+    };
+  });
 };
 
 export const statusColor = (status) => {
@@ -225,7 +448,21 @@ export const parseTransactionWorkbook = async (arrayBuffer, fileName, selectedSh
         sourceFile: fileName,
         uploadedAt
       };
-      transaction.id = simpleHash([transaction.transactionNo, transaction.senderName, transaction.receiverName, transaction.dateLastActed, transaction.actionTaken, transaction.remarks]);
+      const lastActedNorm = normalizeIisDate(transaction.dateLastActed);
+      const startedNorm = normalizeIisDate(transaction.dateStarted);
+      // Canonical transaction date drives analytics windows & glitch detection.
+      transaction.transactionDate = lastActedNorm.canonical || startedNorm.canonical || '';
+      transaction.dateValid = Boolean(lastActedNorm.ok || startedNorm.ok);
+      // Key on the normalized date so the same transaction re-uploaded in a
+      // different date format collapses to one row instead of duplicating.
+      transaction.id = simpleHash([
+        transaction.transactionNo,
+        transaction.senderName,
+        transaction.receiverName,
+        transaction.transactionDate || compactText(transaction.dateLastActed),
+        transaction.actionTaken,
+        transaction.remarks
+      ]);
       parsedRows.push(transaction);
     });
   });
@@ -287,6 +524,7 @@ export const buildReceiverGroups = (transactions) => {
     const types = [...new Set(group.transactions.map((transaction) => transaction.type).filter(Boolean))];
     const statuses = [...new Set(group.transactions.map((transaction) => transaction.status).filter(Boolean))];
     const sourceFiles = [...new Set(group.transactions.map((transaction) => transaction.sourceFile).filter(Boolean))];
-    return { ...group, threads, latest, senders, types, statuses, sourceFiles };
+    const needsReview = group.transactions.some((transaction) => transaction.receiverMatchStatus === 'review' || transaction.receiverMatchStatus === 'unmatched');
+    return { ...group, threads, latest, senders, types, statuses, sourceFiles, needsReview };
   }).sort((left, right) => (parseDateTime(right.latest?.dateLastActed) || 0) - (parseDateTime(left.latest?.dateLastActed) || 0));
 };

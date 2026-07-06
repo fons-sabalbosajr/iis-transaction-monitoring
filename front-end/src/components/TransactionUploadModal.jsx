@@ -80,7 +80,9 @@ export default function TransactionUploadModal({ open, onClose }) {
     setSummary({
       parsed: rows.length,
       matchedReceivers: rows.filter((row) => row.receiverEmployee).length,
-      matchedSenders: rows.filter((row) => row.senderEmployee).length
+      matchedSenders: rows.filter((row) => row.senderEmployee).length,
+      invalidDates: rows.filter((row) => row.dateValid === false).length,
+      needsReview: rows.filter((row) => row.receiverMatchStatus === 'review').length
     });
   }, [personnel]);
 
@@ -198,11 +200,13 @@ export default function TransactionUploadModal({ open, onClose }) {
       width: 180,
       render: (_, record) => {
         const name = record.receiverEmployee?.name || record.receiverName || '-';
+        const needsReview = record.receiverMatchStatus === 'review';
         return (
-          <Tooltip title={name}>
+          <Tooltip title={needsReview ? `Possible mismatch — please verify (confidence ${Math.round((record.receiverMatchConfidence || 0) * 100)}%)` : name}>
             <Space size={5}>
               <Avatar size="small" style={{ background: colorFromName(name), fontSize: 10, flexShrink: 0 }}>{initials(name)}</Avatar>
               <Text style={{ fontSize: 11 }} ellipsis>{name}</Text>
+              {needsReview && <Tag color="warning" style={{ fontSize: 9, margin: 0, lineHeight: '16px' }}>Review</Tag>}
             </Space>
           </Tooltip>
         );
@@ -370,6 +374,25 @@ export default function TransactionUploadModal({ open, onClose }) {
         </Row>
       )}
 
+      {summary?.invalidDates > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          message={`${summary.invalidDates.toLocaleString()} row${summary.invalidDates === 1 ? '' : 's'} have an unreadable or missing transaction date`}
+          description="These rows will still be imported, but they may not appear in date-based monitoring windows until their Date Started / Date Last Acted values are corrected. Check the highlighted rows below."
+        />
+      )}
+
+      {summary?.needsReview > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          icon={<UserSwitchOutlined />}
+          message={`${summary.needsReview.toLocaleString()} row${summary.needsReview === 1 ? '' : 's'} have a low-confidence employee match`}
+          description="The receiver name did not clearly match a single employee. These rows are tagged “Review” — verify them in IIS Data Management after import so transactions attach to the correct account."
+        />
+      )}
+
       {(uploading || progress > 0) && (() => {
         const displayCount = Math.min(payloadRows.length, savedCount || Math.round((progress / 100) * payloadRows.length));
         const done = progress === 100;
@@ -414,6 +437,7 @@ export default function TransactionUploadModal({ open, onClose }) {
         rowKey={(record) => record.id}
         dataSource={previewRows}
         columns={previewColumns}
+        rowClassName={(record) => (record.dateValid === false ? 'upload-row-invalid-date' : '')}
         scroll={{ x: 960 }}
         pagination={{
           pageSize: 20,

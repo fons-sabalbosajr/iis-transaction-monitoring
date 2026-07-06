@@ -22,6 +22,7 @@ const RECEIVER_GROUP_TRANSACTION_CACHE_FIELDS = [
   'transactionKey', 'transactionNo', 'receiverName', 'receiverEmployee',
   'senderName', 'senderEmployee', 'type', 'status', 'sourceFile',
   'dateLastActed', 'dateStarted', 'daysFromLastActed', 'uploadedAt',
+  'receiverMatchStatus',
 ].join(' ');
 
 let analyticsBaseCache = null;
@@ -136,6 +137,15 @@ export const warmIisDataCaches = async () => {
   }
 };
 
+// Force a blocking rebuild of the base snapshots (analytics + receiver groups)
+// so the very next read reflects freshly uploaded data. Used by the dashboard's
+// opt-in `?refresh=true` request after an upload; normal reads stay on SWR.
+export const refreshIisDataCachesNow = async () => {
+  const analyticsRefresh = refreshAnalyticsBaseData();
+  refreshReceiverBaseData().catch(() => {}); // warm receiver groups in background
+  await analyticsRefresh;
+};
+
 export const getIisCacheStatus = () => ({
   loading: Boolean(analyticsBaseRequest),
   baseReady: Boolean(analyticsBaseCache),
@@ -171,6 +181,7 @@ const buildReceiverGroups = (transactions, personnel) => {
         daysTotal: 0,
         latestTime: 0,
         latest: null,
+        reviewCount: 0,
         transactions: [],
         threads: [],
       });
@@ -186,6 +197,7 @@ const buildReceiverGroups = (transactions, personnel) => {
     if (row.sourceFile) group.sourceFiles.add(row.sourceFile);
     group.threadKeys.add(row.transactionNo || row.transactionKey || `${rawReceiverName}:${group.rowCount}`);
     group.rowCount += 1;
+    if (row.receiverMatchStatus === 'review' || row.receiverMatchStatus === 'unmatched') group.reviewCount += 1;
 
     const days = Number(row.daysFromLastActed);
     group.daysTotal += Number.isFinite(days) ? days : 0;
@@ -210,10 +222,24 @@ const buildReceiverGroups = (transactions, personnel) => {
       sourceFiles: [...group.sourceFiles],
       threadCount: group.threadKeys.size,
       avgDays: group.rowCount ? Number((group.daysTotal / group.rowCount).toFixed(1)) : 0,
+      needsReview: group.reviewCount > 0,
       threadKeys: undefined,
       daysTotal: undefined,
     }))
     .sort((left, right) => right.latestTime - left.latestTime);
+};
+
+// Debug-safe matching diagnostics: summarises how many receiver groups matched
+// an HR-PMS account so admins can spot matching-health regressions after uploads.
+const logReceiverMatchDiagnostics = (groups = []) => {
+  const total = groups.length;
+  const matched = groups.filter((group) => group.receiverEmployee).length;
+  const review = groups.filter((group) => group.needsReview).length;
+  const unmatched = total - matched;
+  if (unmatched > 0 || review > 0) {
+    const sample = groups.filter((group) => !group.receiverEmployee).slice(0, 5).map((group) => group.receiverName);
+    console.log(`[iis-matching] receivers total=${total} matched=${matched} unmatched=${unmatched} needsReview=${review}. Unmatched sample: ${sample.join(' | ') || 'none'}`);
+  }
 };
 
 export const getCachedIisAnalytics = async () => {
@@ -229,6 +255,7 @@ export const getCachedReceiverGroups = async () => {
   if (receiverGroupsCache && receiverGroupsCache.version === receiverBaseCache?.version) return receiverGroupsCache.value;
   const latestBatch = selectLatestUploadBatch(transactions);
   const value = buildReceiverGroups(latestBatch.rows.length ? latestBatch.rows : transactions, personnel);
+  logReceiverMatchDiagnostics(value);
   receiverGroupsCache = { value, version: receiverBaseCache?.version ?? receiverBaseVersion };
   return value;
 };

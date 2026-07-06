@@ -461,6 +461,13 @@ export default function AppLayout() {
         icon: <UserSwitchOutlined />,
         disabled: dashboardSetupActive,
         label: navLabel('/iis-accounts', 'Accounts')
+      },
+      {
+        key: '/iis-glitches',
+        accessKey: 'page_iis_transactions',
+        icon: <WarningOutlined />,
+        disabled: dashboardSetupActive,
+        label: navLabel('/iis-glitches', 'IIS Glitches')
       }
     ].filter((item) => hasAccess(user, item.accessKey));
 

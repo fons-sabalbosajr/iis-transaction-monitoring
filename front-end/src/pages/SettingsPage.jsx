@@ -9,7 +9,9 @@ import {
   ReloadOutlined,
   SaveOutlined,
   SearchOutlined,
-  SunOutlined
+  SettingOutlined,
+  SunOutlined,
+  UserOutlined
 } from '@ant-design/icons';
 import { Alert, Badge, Button, Card, Collapse, Empty, Flex, List, Popconfirm, Select, Slider, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { motion } from 'framer-motion';
@@ -431,13 +433,37 @@ export default function SettingsPage() {
 
   return (
     <motion.div className="page-container" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }}>
-      <div className="page-header">
-        <div>
-          <Title level={4} style={{ margin: 0, fontSize: 16 }}>Settings</Title>
-          <Text type="secondary" style={{ fontSize: 12 }}>Appearance and in-app notifications</Text>
+      <div className="settings-hero">
+        <div className="settings-hero-icon">
+          <SettingOutlined />
+        </div>
+        <div className="settings-hero-copy">
+          <Text className="settings-hero-eyebrow">System Configuration</Text>
+          <Title level={3} className="settings-hero-title">Settings</Title>
+          <Text className="settings-hero-subtitle">
+            Manage appearance, dashboard behavior, notifications and data-management tools for the IIS Transaction Monitoring System.
+          </Text>
+        </div>
+        <div className="settings-hero-meta">
+          <Tag icon={<UserOutlined />} className="settings-hero-tag">{user?.name || 'Operator'}</Tag>
+          <Tag color={canEditSettings ? 'success' : 'default'} className="settings-hero-tag">
+            {canEditSettings ? 'Editor access' : 'Read-only access'}
+          </Tag>
         </div>
       </div>
-      <Tabs items={tabItems} type="card" size="small" />
+
+      {!canEditSettings && (
+        <Alert
+          type="info"
+          showIcon
+          className="settings-access-alert"
+          message="You are viewing settings in read-only mode. Changes are disabled for your role."
+        />
+      )}
+
+      <Card size="small" className="settings-tabs-card" styles={{ body: { padding: 12 } }}>
+        <Tabs items={tabItems} type="card" size="small" tabBarGutter={4} />
+      </Card>
     </motion.div>
   );
 }

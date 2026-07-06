@@ -26,16 +26,33 @@ const iisTransactionSchema = new mongoose.Schema(
     receiverName: { type: String, index: true },
     senderEmployee: employeeMatchSchema,
     receiverEmployee: employeeMatchSchema,
+    // Name-match confidence metadata (Objective E). status: matched | review | unmatched
+    receiverMatchStatus: { type: String, index: true },
+    receiverMatchConfidence: Number,
+    senderMatchStatus: String,
+    senderMatchConfidence: Number,
     dateStarted: String,
     workingDays: Number,
     dateLastActed: String,
     daysFromLastActed: Number,
     actionTaken: String,
     remarks: String,
+    // Normalized day-level transaction date (YYYY-MM-DD) derived from
+    // dateLastActed/dateStarted regardless of source format. Used for
+    // date-based filtering, pagination and glitch detection.
+    transactionDate: { type: String, index: true },
     sheetName: String,
     sourceFile: String,
     uploadedAt: Date,
-    importedBy: String
+    importedBy: String,
+    // ── IIS Glitches resolution / audit trail (Objective F) ──────────
+    glitchResolved: { type: Boolean, default: false, index: true },
+    resolvedStatus: String,
+    previousStatus: String,
+    resolutionAction: String,
+    resolutionJustification: String,
+    resolvedBy: String,
+    resolvedAt: Date
   },
   { timestamps: true, collection: 'iis-data' }
 );
@@ -45,5 +62,7 @@ iisTransactionSchema.index({ senderName: 1, dateLastActed: -1 });
 iisTransactionSchema.index({ updatedAt: -1 });
 iisTransactionSchema.index({ uploadedAt: -1 });
 iisTransactionSchema.index({ uploadedAt: -1, updatedAt: -1 });
+iisTransactionSchema.index({ transactionDate: -1 });
+iisTransactionSchema.index({ receiverName: 1, transactionDate: -1 });
 
 export default mongoose.model('IISTransaction', iisTransactionSchema);

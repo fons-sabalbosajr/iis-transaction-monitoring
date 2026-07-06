@@ -25,7 +25,7 @@ export const authApi = {
 
 export const dashboardApi = {
   getAnalytics: () => api.get('/dashboard/analytics'),
-  getData: () => api.get('/dashboard/data'),
+  getData: (refresh = false) => api.get('/dashboard/data', { params: refresh ? { refresh: 'true' } : undefined }),
   getSetupStatus: () => api.get('/dashboard/setup-status'),
   getPublicData: (visitorId) => api.get('/dashboard/public', { headers: visitorId ? { 'x-public-visitor-id': visitorId } : undefined }),
   logAction: (payload) => api.post('/dashboard/activity', payload),
@@ -94,6 +94,9 @@ export const transactionApi = {
   updateRaw:               (id, payload) => api.patch(`/iis-transactions/raw/${encodeURIComponent(id)}`, payload),
   deleteRaw:               (id) => api.delete(`/iis-transactions/raw/${encodeURIComponent(id)}`),
   matchReceiver:           (payload) => api.patch('/iis-transactions/receiver-match', payload),
+  getGlitches:             (params) => api.get('/iis-transactions/glitches', { params }),
+  getGlitchEmployeeTransactions: (params) => api.get('/iis-transactions/glitches/employee', { params }),
+  resolveGlitch:           (id, payload) => api.patch(`/iis-transactions/glitches/${encodeURIComponent(id)}/resolve`, payload),
   getSourceConfig:         ()       => api.get('/iis-transactions/source-config'),
   saveSourceConfig:        (mode)   => api.put('/iis-transactions/source-config', { mode }),
   importRows:              (rows, config = {}) => api.post('/iis-transactions/import', { rows }, config),
