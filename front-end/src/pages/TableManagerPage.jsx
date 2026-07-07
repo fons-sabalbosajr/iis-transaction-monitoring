@@ -703,10 +703,21 @@ export default function TableManagerPage() {
   );
 
   const filteredRows = useMemo(
-    // Active monitoring table shows active + still-unmatched employees only.
-    // Employees matched to an inactive HR-PMS account (resigned/separated/
-    // retired/terminated/inactive) are moved to the Resigned Employees section.
-    () => rows.filter((row) => !(row.matchedPersonnel && isInactiveEmployeeStatus(row.status))),
+    // Active monitoring table shows active employees, plus resigned/unmatched
+    // employees ONLY while they still have remaining (pending) IIS transactions.
+    // Once a resigned or unmatched employee has zero remaining transactions they
+    // are hidden here (they remain visible in the Resigned Employees section,
+    // IIS Glitches, and historical/audit views — nothing is deleted).
+    () =>
+      rows.filter((row) => {
+        const remaining = Number(
+          row.latestPendingCount ?? row.remainingTransactions ?? row.pendingCount ?? 0,
+        ) || 0;
+        const isResigned = Boolean(row.matchedPersonnel) && isInactiveEmployeeStatus(row.status);
+        const isUnmatched = !row.matchedPersonnel;
+        if ((isResigned || isUnmatched) && remaining <= 0) return false;
+        return true;
+      }),
     [rows],
   );
 
@@ -766,7 +777,6 @@ export default function TableManagerPage() {
 
   const dateColumnWidth = 80;
   const baseTableWidth = 260 + 120;
-  const latestDateIso = dateColumns.length > 0 ? dateColumns[dateColumns.length - 1].date : null;
   const scrollX = baseTableWidth + dateColumns.length * dateColumnWidth + 68;
 
   const columns = [
@@ -826,19 +836,15 @@ export default function TableManagerPage() {
       ),
     },
     ...dateColumns.map((column) => {
-      const isLatestCol = column.date === latestDateIso;
       return {
         title: (
           <Tooltip title={`Pending count on ${formatMDY(column.date)}`}>
-            <span className={isLatestCol ? 'monitoring-latest-heading' : undefined}>
-              {formatMDY(column.date)}
-            </span>
+            <span>{formatMDY(column.date)}</span>
           </Tooltip>
         ),
         key: column.date,
         width: dateColumnWidth,
         align: "center",
-        className: isLatestCol ? 'monitoring-latest-col' : '',
         sorter: (left, right) => {
           const leftEntry = (left.pendingHistory || []).find(
             (item) => new Date(item.date).toISOString() === column.date,
@@ -853,23 +859,15 @@ export default function TableManagerPage() {
             (item) => new Date(item.date).toISOString() === column.date,
           );
           const count = entry?.count ?? null;
-          const isLatest =
-            row.latestPendingDate &&
-            new Date(row.latestPendingDate).toISOString() === column.date;
           if (count === null)
             return (
               <Text type="secondary" style={{ fontSize: 11 }}>
                 -
               </Text>
             );
-          return isLatest ? (
-            <Badge
-              count={toNumber(count)}
-              overflowCount={Number.MAX_SAFE_INTEGER}
-              showZero
-              style={{ backgroundColor: countColor(toNumber(count)), fontSize: 11 }}
-            />
-          ) : (
+          // All date columns (incl. the latest) render identically now — the
+          // previous per-column yellow "latest" highlight has been removed.
+          return (
             <Text
               strong
               style={{ color: countColor(toNumber(count)), fontSize: 12 }}

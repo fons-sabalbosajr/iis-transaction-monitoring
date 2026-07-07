@@ -13,3 +13,6 @@ Thumbs.db
 .vscode/
 coverage/
 docs/
+
+# Personal MCP config — contains DB credentials, keep local
+.mcp.json

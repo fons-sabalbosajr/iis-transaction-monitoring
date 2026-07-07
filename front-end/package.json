@@ -11,7 +11,6 @@
   },
   "dependencies": {
     "@ant-design/icons": "latest",
-    "@vitejs/plugin-react": "latest",
     "antd": "latest",
     "axios": "latest",
     "dayjs": "^1.11.20",
@@ -28,10 +27,11 @@
   },
   "devDependencies": {
     "@eslint/js": "latest",
+    "@vitejs/plugin-react": "^5.2.0",
     "eslint": "latest",
     "eslint-plugin-react-hooks": "latest",
     "eslint-plugin-react-refresh": "latest",
     "globals": "latest",
-    "vite": "latest"
+    "vite": "^7.3.6"
   }
 }

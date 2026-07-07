@@ -4,8 +4,10 @@ import {
  createRawTransaction,
  deleteRawTransaction,
  getEmployeeProfile,
+ exportIisGlitches,
  getIisGlitches,
  getIisGlitchEmployeeTransactions,
+ getResolvedIisTransactions,
  getMonitoringSource,
  getRawTransactions,
  getReceiverGroups,
@@ -14,6 +16,7 @@ import {
  importTransactions,
  matchReceiverToPersonnel,
  resolveIisGlitch,
+ resolveIisGlitchesBulk,
  updateRawTransaction,
  updateMonitoringSource,
 } from '../controllers/iisTransactionController.js';
@@ -59,7 +62,11 @@ router.patch('/raw/:id', requireTransactionAccess('edit'), updateRawTransaction)
 router.delete('/raw/:id', requireTransactionAccess('delete'), deleteRawTransaction);
 router.patch('/receiver-match', requireTransactionAccess('edit'), matchReceiverToPersonnel);
 router.get('/glitches', blockGuestRawTransactions, requireTransactionAccess('view'), getIisGlitches);
+router.get('/glitches/export', blockGuestRawTransactions, requireTransactionAccess('view'), exportIisGlitches);
 router.get('/glitches/employee', blockGuestRawTransactions, requireTransactionAccess('view'), getIisGlitchEmployeeTransactions);
+router.get('/glitches/resolved', blockGuestRawTransactions, requireTransactionAccess('view'), getResolvedIisTransactions);
+// Bulk route registered before the :id route so "resolve-bulk" isn't captured as an id.
+router.patch('/glitches/resolve-bulk', requireTransactionAccess('edit'), resolveIisGlitchesBulk);
 router.patch('/glitches/:id/resolve', requireTransactionAccess('edit'), resolveIisGlitch);
 router.get('/', blockGuestRawTransactions, getTransactions);
 router.post('/import', requireTransactionAccess('edit'), requireExcelMonitoringSource, express.json({ limit: '75mb' }), importTransactions);

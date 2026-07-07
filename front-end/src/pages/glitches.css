@@ -1,0 +1,214 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   IIS GLITCHES — compact, scannable section styling
+   Replaces the old gradient "title card" with a slim header and tightens
+   the tables so more rows fit and the data is easier to scan.
+═══════════════════════════════════════════════════════════════════════ */
+.glitches-header-row {
+  margin-bottom: 12px;
+}
+
+.glitch-header {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  padding: 2px 0;
+}
+
+/* ── Top-right summary cards ────────────────────────────────────────── */
+.glitch-summary-row {
+  height: 100%;
+}
+
+.glitch-summary-card {
+  height: 100%;
+  min-height: 84px;
+}
+
+.glitch-summary-card .ant-card-body {
+  padding: 10px 12px;
+}
+
+.glitch-summary-card .ant-statistic-title {
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+
+.glitch-summary-card.flagged-card {
+  border-left: 3px solid #e11d48;
+}
+
+/* ── Compact single-row filter bar ──────────────────────────────────── */
+.glitches-filter-card {
+  border-radius: 14px;
+}
+
+.glitches-filter-card .ant-card-body {
+  padding: 10px 12px;
+}
+
+/* Equal-width / equal-height filter fields. auto-fit keeps every control the
+   same size and reflows cleanly from many columns down to one on small screens. */
+.glitches-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  align-items: center;
+}
+
+/* Force every field (Input, InputNumber, Select, DatePicker) to fill its grid
+   cell so widths are identical; size="small" already gives them equal height. */
+.glitches-filter-grid > .ant-input-affix-wrapper,
+.glitches-filter-grid > .ant-input,
+.glitches-filter-grid > .ant-input-number,
+.glitches-filter-grid > .ant-select,
+.glitches-filter-grid > .ant-picker {
+  width: 100%;
+}
+
+.glitches-filter-grid > .ant-input-number .ant-input-number-input {
+  width: 100%;
+}
+
+/* Right-aligned action button row (Filters / Clear / Refresh / Export).
+   Compact icons + labels; wraps only on small screens. */
+.glitches-filter-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+  white-space: nowrap;
+}
+
+.glitches-filter-actions .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (max-width: 992px) {
+  .glitches-filter-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+}
+
+.compact-filter-row .ant-input,
+.compact-filter-row .ant-input-number-input,
+.compact-filter-row .ant-select-selector,
+.compact-filter-row .ant-picker,
+.compact-filter-row .ant-picker-input > input {
+  font-size: 12px;
+}
+
+@media (max-width: 992px) {
+  .glitches-header-row {
+    text-align: left;
+  }
+
+  .glitch-summary-row {
+    justify-content: flex-start;
+  }
+}
+
+.glitch-header-icon {
+  align-items: center;
+  background: linear-gradient(135deg, #b45309, #7c2d12);
+  border-radius: 10px;
+  color: #fff;
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: 20px;
+  height: 42px;
+  justify-content: center;
+  width: 42px;
+}
+
+.glitch-header-copy {
+  min-width: 0;
+}
+
+.glitch-header-copy .glitch-header-title {
+  color: #7c2d12;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  margin: 0;
+}
+
+.glitch-header-copy .glitch-header-sub {
+  color: #64748b;
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  margin-top: 2px;
+  max-width: 820px;
+}
+
+[data-theme='dark'] .glitch-header-copy .glitch-header-title,
+body.theme-dark .glitch-header-copy .glitch-header-title {
+  color: #fdba74;
+}
+
+[data-theme='dark'] .glitch-header-copy .glitch-header-sub,
+body.theme-dark .glitch-header-copy .glitch-header-sub {
+  color: #b0b3b8;
+}
+
+/* ── Compact table ─────────────────────────────────────────────────── */
+.glitch-compact .ant-table {
+  font-size: 11px;
+}
+
+.glitch-compact .ant-table-thead > tr > th {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+
+.glitch-compact .ant-table-tbody > tr > td {
+  padding: 5px 8px;
+}
+
+.glitch-compact .ant-table-tbody > tr > td .ant-tag {
+  line-height: 16px;
+  margin-inline-end: 2px;
+}
+
+.glitch-compact .ant-pagination {
+  font-size: 11px;
+}
+
+.glitch-compact .ant-pagination .ant-pagination-options .ant-select {
+  font-size: 11px;
+}
+
+/* Bulk-resolve toolbar above each expanded employee's transactions */
+.glitch-expanded-wrap {
+  padding: 0 4px;
+}
+
+.glitch-bulk-toolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 6px 6px 0;
+}
+
+/* Expanded per-employee transaction sub-table — even tighter */
+.glitch-compact .ant-table-expanded-row .ant-table {
+  font-size: 10.5px;
+}
+
+.glitch-compact .ant-table-expanded-row .ant-table-thead > tr > th {
+  font-size: 10.5px;
+  padding: 5px 8px;
+}
+
+.glitch-compact .ant-table-expanded-row .ant-table-tbody > tr > td {
+  padding: 4px 8px;
+}

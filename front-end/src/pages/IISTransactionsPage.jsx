@@ -1,4 +1,7 @@
 import {
+  ApartmentOutlined,
+  CheckCircleFilled,
+  ClockCircleOutlined,
   DownloadOutlined,
   EyeOutlined,
   FileExcelOutlined,
@@ -395,58 +398,65 @@ function ReceiverThreadModal({ group, open, onClose }) {
 
   return (
     <Modal
-      title="Receiver Transactions"
+      title={null}
       open={open}
       onCancel={onClose}
       footer={<Button onClick={onClose}>Close</Button>}
-      width={1500}
+      width="min(1500px, 96vw)"
+      style={{ top: 18 }}
       destroyOnHidden
       className="transaction-thread-modal"
-      styles={{ body: { display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 150px)', overflow: 'hidden', padding: '12px 24px' } }}
+      styles={{ body: { display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 130px)', overflowX: 'hidden', overflowY: 'auto', padding: '16px 24px' } }}
     >
-      <Flex vertical gap={10} style={{ width: '100%', flex: 1, minHeight: 0 }}>
-        <Row gutter={[10, 10]} align="stretch" style={{ flexShrink: 0 }}>
-          {/* Receiver identity */}
-          <Col xs={24} sm={12}>
-            <Card size="small" className="receiver-info-card" style={{ height: '100%' }}>
-              <Space size={14}>
-                <Avatar size={52} style={{ background: colorFromName(group.receiverName), fontSize: 18, flexShrink: 0 }}>
-                  {initials(group.receiverName)}
-                </Avatar>
-                <div style={{ minWidth: 0 }}>
-                  <Text strong style={{ fontSize: 15, display: 'block', lineHeight: 1.3 }}>{group.receiverName}</Text>
-                  {group.receiverEmployee?.division && (
-                    <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>{group.receiverEmployee.division}</Text>
-                  )}
-                  <Tag color={group.receiverEmployee ? 'green' : 'orange'} style={{ fontSize: 10, marginTop: 5 }}>
-                    {group.receiverEmployee ? 'Matched Employee' : 'Unmatched'}
-                  </Tag>
-                  {group.needsReview && (
-                    <Tooltip title="Some transactions matched this receiver with low confidence. Verify they belong to this employee.">
-                      <Tag color="gold" icon={<UserSwitchOutlined />} style={{ fontSize: 10, marginTop: 5 }}>Needs Review</Tag>
-                    </Tooltip>
-                  )}
-                </div>
-              </Space>
+      <Flex vertical gap={12} style={{ width: '100%', flex: 1, minHeight: 0 }}>
+        {/* Analytics-style header: receiver identity + match status */}
+        <div className="receiver-modal-header">
+          <Space size={14} align="center">
+            <Avatar size={52} style={{ background: colorFromName(group.receiverName), fontSize: 18, flexShrink: 0 }}>
+              {initials(group.receiverName)}
+            </Avatar>
+            <div style={{ minWidth: 0 }}>
+              <Text type="secondary" className="receiver-modal-eyebrow">Receiver Transactions</Text>
+              <Title level={4} style={{ margin: 0, lineHeight: 1.2 }}>{group.receiverName}</Title>
+              {group.receiverEmployee?.division && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {[group.receiverEmployee.division, group.receiverEmployee.section].filter(Boolean).join(' · ')}
+                </Text>
+              )}
+            </div>
+          </Space>
+          <Space size={6} wrap>
+            <Tag color={group.receiverEmployee ? 'green' : 'orange'} icon={group.receiverEmployee ? <CheckCircleFilled /> : <UserSwitchOutlined />} style={{ margin: 0 }}>
+              {group.receiverEmployee ? 'Matched Employee' : 'Unmatched'}
+            </Tag>
+            {group.needsReview && (
+              <Tooltip title="Some transactions matched this receiver with low confidence. Verify they belong to this employee.">
+                <Tag color="gold" icon={<UserSwitchOutlined />} style={{ margin: 0 }}>Needs Review</Tag>
+              </Tooltip>
+            )}
+          </Space>
+        </div>
+
+        {/* Summary metric cards */}
+        <Row gutter={[10, 10]} align="stretch" className="receiver-summary-row" style={{ flexShrink: 0 }}>
+          <Col xs={12} sm={6}>
+            <Card size="small">
+              <Statistic title="Threads" value={group.threads.length} prefix={<ApartmentOutlined />} valueStyle={{ color: '#1677ff', fontSize: 22 }} />
             </Card>
           </Col>
-
-          {/* Merged stats */}
-          <Col xs={24} sm={12}>
-            <Card size="small" className="receiver-stat-card" style={{ height: '100%' }}>
-              <div className="receiver-stat-grid">
-                {[
-                  { label: 'Threads', value: group.threads.length, color: '#1677ff' },
-                  { label: 'Total Rows', value: group.transactions.length, color: '#0891b2' },
-                  { label: 'Matched Senders', value: `${matchedSenderCount} / ${group.transactions.length}`, color: '#10b981' },
-                  { label: 'Latest Acted', value: formatDateTime(latest?.dateLastActed || latest?.dateStarted), color: '#64748b', small: true },
-                ].map((item) => (
-                  <div key={item.label} className="receiver-stat-item">
-                    <div style={{ color: item.color, fontSize: item.small ? 12 : 22, fontWeight: item.small ? 500 : 700, lineHeight: 1.2 }}>{item.value}</div>
-                    <Text type="secondary" style={{ fontSize: 10 }}>{item.label}</Text>
-                  </div>
-                ))}
-              </div>
+          <Col xs={12} sm={6}>
+            <Card size="small">
+              <Statistic title="Total Rows" value={group.transactions.length} prefix={<TeamOutlined />} valueStyle={{ color: '#0891b2', fontSize: 22 }} />
+            </Card>
+          </Col>
+          <Col xs={12} sm={6}>
+            <Card size="small">
+              <Statistic title="Matched Senders" value={matchedSenderCount} suffix={`/ ${group.transactions.length}`} valueStyle={{ color: '#10b981', fontSize: 22 }} />
+            </Card>
+          </Col>
+          <Col xs={12} sm={6}>
+            <Card size="small">
+              <Statistic title="Latest Acted" value={formatDateTime(latest?.dateLastActed || latest?.dateStarted)} prefix={<ClockCircleOutlined />} valueStyle={{ color: '#64748b', fontSize: 14 }} />
             </Card>
           </Col>
         </Row>
@@ -1447,6 +1457,8 @@ export default function IISTransactionsPage() {
         okButtonProps={{ disabled: !matchEmployeeId, loading: matchingReceiver, icon: <UserSwitchOutlined /> }}
         confirmLoading={matchingReceiver}
         destroyOnHidden
+        width="min(560px, 95vw)"
+        styles={{ body: { overflowX: 'hidden' } }}
       >
         <Flex vertical gap={12}>
           <Alert
@@ -1478,7 +1490,8 @@ export default function IISTransactionsPage() {
             loading={matchOptionsLoading}
             popupMatchSelectWidth={false}
             listHeight={320}
-            getPopupContainer={(trigger) => trigger.parentElement}
+            virtual
+            getPopupContainer={() => document.body}
             notFoundContent={matchOptionsLoading ? 'Loading employees...' : 'No HRPMS employees found'}
             style={{ width: '100%' }}
           />
@@ -1491,7 +1504,7 @@ export default function IISTransactionsPage() {
         onOk={handleExportCsv}
         okText="Export CSV"
         okButtonProps={{ icon: <DownloadOutlined /> }}
-        width={800}
+        width="min(800px, 95vw)"
         destroyOnHidden
       >
         <Flex vertical gap={12} className="transaction-export-modal">

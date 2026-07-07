@@ -1,4 +1,8 @@
-import ExcelJS from 'exceljs';
+// ExcelJS (~22MB, CJS/UMD) is lazily imported inside the functions that need it
+// so it is code-split into its own async chunk and kept out of the initial
+// dependency graph (which otherwise forces Vite/Rolldown to prebundle it at
+// dev startup — the source of the "memory allocation failed" optimizer crash).
+const loadExcelJS = async () => (await import('exceljs')).default;
 
 const HEADER_ALIASES = {
   transactionNo: ['IIS NO.', 'IIS NO', 'IIS NUMBER', 'TRANSACTION NO', 'TRANSACTION NUMBER'],
@@ -407,6 +411,7 @@ const worksheetToStringArrays = (sheet, defval = '') => {
 };
 
 export const parseTransactionWorkbook = async (arrayBuffer, fileName, selectedSheets = []) => {
+  const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(arrayBuffer);
   const uploadedAt = new Date().toISOString();
@@ -471,6 +476,7 @@ export const parseTransactionWorkbook = async (arrayBuffer, fileName, selectedSh
 };
 
 export const getWorkbookSheetNames = async (arrayBuffer) => {
+  const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(arrayBuffer);
   return workbook.worksheets.map((ws) => ws.name);

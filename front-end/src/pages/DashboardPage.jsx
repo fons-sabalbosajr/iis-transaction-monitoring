@@ -2453,6 +2453,13 @@ export default function DashboardPage({ publicMode = false }) {
       totalTransactions: transactionSummary.totalTransactions || 0,
       previousTotalTransactions:
         transactionSummary.previousTotalTransactions || 0,
+      // Workbook-sourced General Totals for the "Total IIS Transactions" card.
+      generalTotalCurrent:
+        transactionSummary.generalTotal?.current ??
+        (transactionSummary.totalTransactions || 0),
+      generalTotalPrevious:
+        transactionSummary.generalTotal?.previous ??
+        (transactionSummary.previousTotalTransactions || 0),
       latestUploadCount: transactionSummary.latestUploadCount || 0,
     };
   }, [dashboardData, filters]);
@@ -2577,8 +2584,8 @@ export default function DashboardPage({ publicMode = false }) {
     {
       category: "Summary",
       item: "Total IIS Transactions",
-      value: analytics.totalTransactions,
-      previous: analytics.previousTotalTransactions,
+      value: analytics.generalTotalCurrent,
+      previous: analytics.generalTotalPrevious,
       latest: formatDate(analytics.latestTime || analytics.latestCountDate),
     },
     {
@@ -2661,7 +2668,10 @@ export default function DashboardPage({ publicMode = false }) {
   };
 
   const handleShareEmail = () => {
-    const publicUrl = `${window.location.origin}/dashboard-public`;
+    // Build an absolute URL under the app base path so the shared link works
+    // regardless of where the app is mounted (e.g. /iis-transaction-monitoring-system).
+    const basePath = import.meta.env.BASE_URL.replace(/\/$/, '');
+    const publicUrl = `${window.location.origin}${basePath}/public-dashboard`;
     const subject = encodeURIComponent("EMBR3 IIS Monitoring Dashboard");
     const body = encodeURIComponent(
       `Please review the public IIS monitoring dashboard: ${publicUrl}`,
@@ -2905,8 +2915,8 @@ export default function DashboardPage({ publicMode = false }) {
                   icon: <DatabaseOutlined />,
                   rows: analytics.transactionSections,
                   summary: {
-                    current: analytics.totalTransactions,
-                    previous: analytics.previousTotalTransactions,
+                    current: analytics.generalTotalCurrent,
+                    previous: analytics.generalTotalPrevious,
                     previousLabel: "Previous Total",
                   },
                 })
@@ -2917,21 +2927,21 @@ export default function DashboardPage({ publicMode = false }) {
                   <DatabaseOutlined />
                 </span>
                 <ChangeTag
-                  current={analytics.totalTransactions}
-                  previous={analytics.previousTotalTransactions}
+                  current={analytics.generalTotalCurrent}
+                  previous={analytics.generalTotalPrevious}
                 />
               </div>
-              {loading && !analytics.totalTransactions ? (
+              {loading && !analytics.generalTotalCurrent ? (
                 <Skeleton active paragraph={false} />
               ) : (
                 <Statistic
                   title="Total IIS Transactions"
-                  value={analytics.totalTransactions}
+                  value={analytics.generalTotalCurrent}
                 />
               )}
               <Text type="secondary">
                 Previous total:{" "}
-                {formatNumber(analytics.previousTotalTransactions)}
+                {formatNumber(analytics.generalTotalPrevious)}
               </Text>
             </Card>
           </motion.div>
@@ -3267,7 +3277,7 @@ export default function DashboardPage({ publicMode = false }) {
         footer={
           <Button onClick={() => setAvgDaysModalOpen(false)}>Close</Button>
         }
-        width={1000}
+        width="min(1000px, 95vw)"
         className="dashboard-detail-modal avg-days-history-modal"
       >
         <div
@@ -3389,7 +3399,7 @@ export default function DashboardPage({ publicMode = false }) {
         open={Boolean(detail)}
         onCancel={() => setDetail(null)}
         footer={<Button onClick={() => setDetail(null)}>Close</Button>}
-        width={900}
+        width="min(900px, 95vw)"
         className="dashboard-detail-modal"
       >
         {detail && (
@@ -3405,7 +3415,7 @@ export default function DashboardPage({ publicMode = false }) {
                 <Text type="secondary">{detail.subtitle}</Text>
               </div>
             </div>
-            <div className="dashboard-detail-stats">
+            {/* <div className="dashboard-detail-stats">
               <div>
                 <Text type="secondary">Current</Text>
                 <strong>{formatNumber(detail.summary?.current)}</strong>
@@ -3420,9 +3430,9 @@ export default function DashboardPage({ publicMode = false }) {
                 <Text type="secondary">Records</Text>
                 <strong>{formatNumber(detail.rows?.length || 0)}</strong>
               </div>
-            </div>
+            </div> */}
             <div className="dashboard-detail-section-only">
-              <Card size="small" title="Section Analytics">
+              <Card size="small" title="Section Analytics" style={{ marginTop: 12 }}>
                 {detailSectionSummary.length ? (
                   <div className="detail-section-list detail-section-list-colored">
                     {detailSectionSummary.slice(0, 6).map((item, index) => (
@@ -3506,7 +3516,7 @@ export default function DashboardPage({ publicMode = false }) {
         open={Boolean(chartModal)}
         onCancel={() => setChartModal(null)}
         footer={<Button onClick={() => setChartModal(null)}>Close</Button>}
-        width={1100}
+        width="min(1100px, 95vw)"
         className="chart-detail-modal"
         destroyOnHidden
       >

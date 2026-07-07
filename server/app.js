@@ -19,10 +19,23 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(helmet());
 app.use(hpp());
+// CORS must be registered before the API routes. The origin callback allows
+// any origin in the configured allow-list (env.allowedOrigins) so the Vite dev
+// server on port 5173 works across localhost, loopback, and the LAN IP.
 app.use(
   cors({
-    origin: env.clientUrl,
-    credentials: true
+    origin(origin, callback) {
+      // Allow same-origin / non-browser requests (no Origin header) and any
+      // explicitly allow-listed origin.
+      if (!origin || env.allowedOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error(`CORS blocked for origin: ${origin}`));
+      }
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization']
   })
 );
 app.use(express.json({ limit: '75mb' }));

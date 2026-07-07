@@ -7,6 +7,7 @@ import LoadingScreen from './components/LoadingScreen.jsx';
 import SkeletonPage from './components/SkeletonPage.jsx';
 import { hasAccess } from './utils/accessPolicy.js';
 
+const LandingPage          = lazy(() => import('./pages/LandingPage.jsx'));
 const DashboardPage        = lazy(() => import('./pages/DashboardPage.jsx'));
 const PublicDashboardPage  = lazy(() => import('./pages/PublicDashboardPage.jsx'));
 const IISMonitoringPage    = lazy(() => import('./pages/TableManagerPage.jsx'));
@@ -44,6 +45,25 @@ export default function App() {
   return (
     <Router basename={routerBasename}>
       <Routes>
+        {/* Public corporate landing page. The whole app is served under the
+            /iis-transaction-monitoring-system base path (router basename), so
+            every route below — landing and all admin pages — resolves beneath
+            it automatically. Paths here are relative to that basename. */}
+        <Route
+          path="/"
+          element={<Suspense fallback={<LoadingScreen />}><LandingPage /></Suspense>}
+        />
+        {/* Landing CTA — Admin Login (reuses the existing auth flow) */}
+        <Route
+          path="/admin"
+          element={<GuestRoute><AuthPage mode="login" /></GuestRoute>}
+        />
+        {/* Landing CTA — Public read-only dashboard */}
+        <Route
+          path="/public-dashboard"
+          element={<Suspense fallback={<SkeletonPage />}><PublicDashboardPage /></Suspense>}
+        />
+
         {/* Guest routes */}
         <Route path="/login" element={<GuestRoute><AuthPage mode="login" /></GuestRoute>} />
         <Route path="/signup" element={<GuestRoute><AuthPage mode="signup" /></GuestRoute>} />
@@ -53,16 +73,17 @@ export default function App() {
         {/* Public read-only dashboard */}
         <Route path="/dashboard-public" element={<Suspense fallback={<SkeletonPage />}><PublicDashboardPage /></Suspense>} />
 
-        {/* Protected layout — all app pages share the sidebar/header */}
+        {/* Protected layout — all app pages share the sidebar/header.
+            Pathless route: children keep resolving to /dashboard, /iis-monitoring,
+            etc., while the exact "/" path is handled by the public landing
+            redirect above. */}
         <Route
-          path="/"
           element={
             <ProtectedRoute>
               <AppLayout />
             </ProtectedRoute>
           }
         >
-          <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="dashboard" element={<AccessRoute feature="page_dashboard"><Suspense fallback={<SkeletonPage />}><DashboardPage /></Suspense></AccessRoute>} />
           <Route path="iis-monitoring" element={<AccessRoute feature="page_table_manager"><Suspense fallback={<SkeletonPage />}><IISMonitoringPage /></Suspense></AccessRoute>} />
           <Route path="table-manager" element={<Navigate to="/iis-monitoring" replace />} />

@@ -1,5 +1,8 @@
-import ExcelJS from 'exceljs';
 import { normalizeName } from './iisTransactions.js';
+
+// ExcelJS is lazily imported (see iisTransactions.js) to keep it out of the
+// initial dependency graph and avoid the Vite/Rolldown dep-optimizer OOM.
+const loadExcelJS = async () => (await import('exceljs')).default;
 
 const SUMMARY_SHEET = 'AUTOMATED';
 
@@ -54,6 +57,7 @@ export const getLatestPendingEntry = (row) => {
 };
 
 export const parseMonitoringSummaryWorkbook = async (buffer, fileName) => {
+  const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
   const sheet = workbook.getWorksheet(SUMMARY_SHEET);

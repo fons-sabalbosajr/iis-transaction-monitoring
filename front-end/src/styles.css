@@ -2269,12 +2269,12 @@ body.theme-dark .capacity-summary strong {
 
 .dashboard-trends-card .trend-chart-wrap,
 .dashboard-section-trend-card .monthly-section-trend {
-  min-height: 246px;
+  min-height: 188px;
 }
 
 .dashboard-trends-card .trend-chart,
 .dashboard-section-trend-card .monthly-section-chart {
-  max-height: 210px;
+  max-height: 164px;
 }
 
 .dashboard-section-trend-card .monthly-section-trend-controls {
@@ -2635,6 +2635,51 @@ body.theme-dark .capacity-summary strong {
 .dashboard-top-personnel-table .ant-table-cell,
 .dashboard-top-personnel-table .ant-badge-count {
   font-size: 10px;
+}
+
+/* Cleaner, system-consistent horizontal scrollbar for the pending personnel
+   table (matches the thin teal scrollbars used across the app). */
+.dashboard-top-personnel-table .ant-table-body,
+.dashboard-top-personnel-table .ant-table-content {
+  scrollbar-color: rgba(15, 118, 110, 0.32) transparent;
+  scrollbar-width: thin;
+}
+
+.dashboard-top-personnel-table .ant-table-body::-webkit-scrollbar,
+.dashboard-top-personnel-table .ant-table-content::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+
+.dashboard-top-personnel-table .ant-table-body::-webkit-scrollbar-track,
+.dashboard-top-personnel-table .ant-table-content::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 0 4px;
+}
+
+.dashboard-top-personnel-table .ant-table-body::-webkit-scrollbar-thumb,
+.dashboard-top-personnel-table .ant-table-content::-webkit-scrollbar-thumb {
+  background: rgba(15, 118, 110, 0.32);
+  border-radius: 999px;
+}
+
+.dashboard-top-personnel-table .ant-table-body::-webkit-scrollbar-thumb:hover,
+.dashboard-top-personnel-table .ant-table-content::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 118, 110, 0.5);
+}
+
+[data-theme="dark"] .dashboard-top-personnel-table .ant-table-body,
+[data-theme="dark"] .dashboard-top-personnel-table .ant-table-content,
+body.theme-dark .dashboard-top-personnel-table .ant-table-body,
+body.theme-dark .dashboard-top-personnel-table .ant-table-content {
+  scrollbar-color: rgba(45, 212, 191, 0.42) transparent;
+}
+
+[data-theme="dark"] .dashboard-top-personnel-table .ant-table-body::-webkit-scrollbar-thumb,
+[data-theme="dark"] .dashboard-top-personnel-table .ant-table-content::-webkit-scrollbar-thumb,
+body.theme-dark .dashboard-top-personnel-table .ant-table-body::-webkit-scrollbar-thumb,
+body.theme-dark .dashboard-top-personnel-table .ant-table-content::-webkit-scrollbar-thumb {
+  background: rgba(45, 212, 191, 0.42);
 }
 
 .dashboard-top-personnel-table .ant-table-cell {
@@ -4568,22 +4613,36 @@ body.theme-dark .upload-row-invalid-date > td {
   position: sticky !important;
 }
 
-/* Latest date column highlight — header and body */
-.iis-monitoring-table th.monitoring-latest-col,
-.iis-monitoring-table .ant-table-thead > tr > th.monitoring-latest-col {
-  background-color: #fff7e6 !important;
-  color: #ad6800 !important;
-  font-weight: 700 !important;
-  border-bottom: 2px solid #ffc53d !important;
+/* Cleaner, system-consistent scrollbars for the monitoring table (thin teal,
+   matching the dashboard/detail scrollbars). Applies to both the horizontal and
+   vertical scroll containers so scrolling stays smooth after the latest-column
+   highlight was removed. */
+.iis-monitoring-table .ant-table-body,
+.iis-monitoring-table .ant-table-content {
+  scrollbar-color: rgba(15, 118, 110, 0.32) transparent;
+  scrollbar-width: thin;
 }
 
-.monitoring-latest-heading {
-  color: #ad6800;
-  font-weight: 700;
+.iis-monitoring-table .ant-table-body::-webkit-scrollbar,
+.iis-monitoring-table .ant-table-content::-webkit-scrollbar {
+  height: 9px;
+  width: 9px;
 }
 
-.iis-monitoring-table td.monitoring-latest-col {
-  background-color: #fffdf2 !important;
+.iis-monitoring-table .ant-table-body::-webkit-scrollbar-track,
+.iis-monitoring-table .ant-table-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.iis-monitoring-table .ant-table-body::-webkit-scrollbar-thumb,
+.iis-monitoring-table .ant-table-content::-webkit-scrollbar-thumb {
+  background: rgba(15, 118, 110, 0.32);
+  border-radius: 999px;
+}
+
+.iis-monitoring-table .ant-table-body::-webkit-scrollbar-thumb:hover,
+.iis-monitoring-table .ant-table-content::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 118, 110, 0.5);
 }
 
 .iis-monitoring-table .ant-table-cell-fix-left-last::after,
@@ -4702,23 +4761,18 @@ body.theme-dark .iis-monitoring-table .ant-table-thead .ant-table-cell-fix-right
   background: #1f2d3d;
 }
 
-[data-theme="dark"] .iis-monitoring-table th.monitoring-latest-col,
-[data-theme="dark"] .iis-monitoring-table .ant-table-thead > tr > th.monitoring-latest-col,
-body.theme-dark .iis-monitoring-table th.monitoring-latest-col,
-body.theme-dark .iis-monitoring-table .ant-table-thead > tr > th.monitoring-latest-col {
-  background-color: #3a2f16 !important;
-  border-bottom-color: #d48806 !important;
-  color: #ffd666 !important;
+[data-theme="dark"] .iis-monitoring-table .ant-table-body,
+[data-theme="dark"] .iis-monitoring-table .ant-table-content,
+body.theme-dark .iis-monitoring-table .ant-table-body,
+body.theme-dark .iis-monitoring-table .ant-table-content {
+  scrollbar-color: rgba(45, 212, 191, 0.42) transparent;
 }
 
-[data-theme="dark"] .iis-monitoring-table th.monitoring-latest-col span,
-body.theme-dark .iis-monitoring-table th.monitoring-latest-col span {
-  color: #ffd666 !important;
-}
-
-[data-theme="dark"] .iis-monitoring-table td.monitoring-latest-col,
-body.theme-dark .iis-monitoring-table td.monitoring-latest-col {
-  background-color: #2b2618 !important;
+[data-theme="dark"] .iis-monitoring-table .ant-table-body::-webkit-scrollbar-thumb,
+[data-theme="dark"] .iis-monitoring-table .ant-table-content::-webkit-scrollbar-thumb,
+body.theme-dark .iis-monitoring-table .ant-table-body::-webkit-scrollbar-thumb,
+body.theme-dark .iis-monitoring-table .ant-table-content::-webkit-scrollbar-thumb {
+  background: rgba(45, 212, 191, 0.42);
 }
 
 .thread-pane-pagination {
@@ -4766,6 +4820,45 @@ body.theme-dark .iis-monitoring-table td.monitoring-latest-col {
 .transaction-thread-modal .ant-modal-content {
   max-height: calc(100vh - 48px);
   overflow: hidden;
+}
+
+/* ── View modal analytics header ────────────────────────────────────── */
+.receiver-modal-header {
+  align-items: flex-start;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  padding-bottom: 10px;
+}
+
+.receiver-modal-header h4.ant-typography {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.receiver-modal-eyebrow {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.receiver-summary-row .ant-card {
+  border-radius: 12px;
+  height: 100%;
+}
+
+.receiver-summary-row .ant-statistic-title {
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+
+[data-theme='dark'] .receiver-modal-header,
+body.theme-dark .receiver-modal-header {
+  border-bottom-color: rgba(255, 255, 255, 0.1);
 }
 
 .transaction-modal-tabs {
@@ -5585,5 +5678,18 @@ body,
     justify-content: center;
     text-align: center;
   }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   MODAL SCROLLBAR HYGIENE
+   Prevent stray horizontal scrollbars on modal bodies app-wide. Tables and
+   panes that genuinely overflow keep their own internal scroll containers
+   (.ant-table-body, explicitly scrollable divs), and each modal's own
+   vertical overflow setting is preserved — only the horizontal axis of the
+   modal body itself is clamped so long content never forces a page-wide
+   scrollbar. Do NOT globally hide scrollbars; that breaks usability.
+═══════════════════════════════════════════════════════════════════════ */
+.ant-modal .ant-modal-body {
+  overflow-x: hidden;
 }
 

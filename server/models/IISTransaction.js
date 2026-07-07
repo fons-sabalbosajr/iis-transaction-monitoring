@@ -64,5 +64,11 @@ iisTransactionSchema.index({ uploadedAt: -1 });
 iisTransactionSchema.index({ uploadedAt: -1, updatedAt: -1 });
 iisTransactionSchema.index({ transactionDate: -1 });
 iisTransactionSchema.index({ receiverName: 1, transactionDate: -1 });
+// Resolved IIS Transactions list (Developer Manager) — filter glitchResolved:true
+// sorted by resolvedAt desc, served directly by this compound index.
+iisTransactionSchema.index({ glitchResolved: 1, resolvedAt: -1 });
+// Glitch candidate scan narrows on glitchResolved first; pairing it with the
+// aging field speeds the aging/extreme-aging ordering used by IIS Glitches.
+iisTransactionSchema.index({ glitchResolved: 1, daysFromLastActed: -1 });
 
 export default mongoose.model('IISTransaction', iisTransactionSchema);

@@ -5,6 +5,9 @@ export const TRANSACTION_ANALYTICS_FIELDS = [
   'dateLastActed',
   'daysFromLastActed',
   'uploadedAt',
+  // Needed so resolved glitch transactions can be excluded from active
+  // pending/aging/monitoring calculations.
+  'glitchResolved',
 ].join(' ');
 
 const MS_PER_DAY = 86400000;
@@ -180,6 +183,24 @@ export const selectLatestUploadBatch = (transactions = [], maxGapMs = UPLOAD_WAV
   return { rows, count: rows.length, startTime, endTime, maxGapMs };
 };
 
+// The upload wave immediately BEFORE a given batch — i.e. the previous uploaded
+// Excel file(s), grouped by upload date/time. Used so "previous total" reflects
+// the actual extracted row count of the prior upload, not a workbook snapshot.
+export const selectPreviousUploadBatch = (transactions = [], latestBatch = null, maxGapMs = UPLOAD_WAVE_MAX_GAP_MS) => {
+  const boundary = latestBatch?.startTime || 0;
+  if (!boundary) return { rows: [], count: 0, startTime: 0, endTime: 0, maxGapMs };
+  const earlierRows = transactions.filter((transaction) => {
+    const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
+    return uploadTime && uploadTime < boundary;
+  });
+  // Reuse the same gap-based wave detection on everything before the boundary;
+  // its newest wave is the previous upload batch.
+  const previous = selectLatestUploadBatch(earlierRows, maxGapMs);
+  // selectLatestUploadBatch falls back to "all rows" when none carry an upload
+  // timestamp; here every earlier row has one, so an empty set means no prior upload.
+  return earlierRows.length ? previous : { rows: [], count: 0, startTime: 0, endTime: 0, maxGapMs };
+};
+
 export const shouldUseLatestUploadBatch = (analytics = {}, baselineTotal = 0, baselineTime = 0) => {
   const batch = analytics.latestUploadBatch || {};
   if (!batch.count || !batch.endTime) return false;
@@ -351,10 +372,16 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   let latestDataTime = 0;
   let latestUploadTime = 0;
   const latestUploadBatch = selectLatestUploadBatch(transactions);
+  const previousUploadBatch = selectPreviousUploadBatch(transactions, latestUploadBatch);
   const scopedTransactions = latestUploadBatch.rows.length ? latestUploadBatch.rows : transactions;
   const allPreparedRows = [];
 
   scopedTransactions.forEach((transaction) => {
+    // Resolved glitch transactions are no longer active: exclude them from
+    // pending/aging/section/type/monitoring calculations. They remain counted in
+    // the raw upload totals (they are still uploaded records) but never show as
+    // active pending work for the employee.
+    if (transaction.glitchResolved === true) return;
     const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
     const uploadDate = uploadTime ? new Date(uploadTime) : null;
     const uploadDataTime = uploadDate ? Date.UTC(uploadDate.getUTCFullYear(), uploadDate.getUTCMonth(), uploadDate.getUTCDate()) : 0;
@@ -514,6 +541,13 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
       startTime: latestUploadBatch.startTime,
       endTime: latestUploadBatch.endTime,
       maxGapMs: latestUploadBatch.maxGapMs,
+    },
+    // Extracted row count of the previous uploaded Excel (by upload date). Drives
+    // the "previous total" and change on the Total IIS Transactions card.
+    previousUploadBatch: {
+      count: previousUploadBatch.count,
+      startTime: previousUploadBatch.startTime,
+      endTime: previousUploadBatch.endTime,
     },
     latestDataCount: currentWindow?.total || 0,
     currentWindow,

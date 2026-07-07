@@ -2734,7 +2734,7 @@ function IisLinkLoaderTab() {
             <Text strong>Transaction Detail — {selectedRecord?.iisNo}</Text>
           </Space>
         }
-        width={800}
+        width="min(800px, 95vw)"
         destroyOnHidden
       >
         {selectedRecord && (
@@ -3510,6 +3510,225 @@ const mkLabel = (icon, text, collapsed) =>
     </span>
   );
 
+function ResolvedIisTab() {
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [pagination, setPagination] = useState({ current: 1, pageSize: 25 });
+  const [sorter, setSorter] = useState({ field: "resolvedAt", order: "descend" });
+
+  const load = useCallback(async (nextPagination, nextSorter, nextSearch) => {
+    setLoading(true);
+    try {
+      const { data } = await transactionApi.getResolvedGlitches({
+        page: nextPagination.current,
+        pageSize: nextPagination.pageSize,
+        search: nextSearch || undefined,
+        sortField: nextSorter.field,
+        sortOrder: nextSorter.order,
+      });
+      setRows(data.data || []);
+      setTotal(data.total || 0);
+      setPagination({
+        current: data.page || nextPagination.current,
+        pageSize: data.pageSize || nextPagination.pageSize,
+      });
+    } catch (error) {
+      Swal.fire("Error", getApiMessage(error), "error");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load({ current: 1, pageSize: pagination.pageSize }, sorter, search);
+  }, [load, search, sorter, pagination.pageSize]);
+
+  const fmtDate = (value) => {
+    if (!value) return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+      ? value
+      : date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "2-digit" });
+  };
+  const fmtDateTime = (value) => {
+    if (!value) return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+      ? value
+      : date.toLocaleString(undefined, { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  };
+  const agingColor = (days) => {
+    const value = Number(days) || 0;
+    if (value > 365) return "red";
+    if (value > 180) return "volcano";
+    if (value > 90) return "orange";
+    return "blue";
+  };
+
+  const columns = [
+    {
+      title: "Employee",
+      dataIndex: "employeeName",
+      key: "employeeName",
+      width: 200,
+      fixed: "left",
+      sorter: true,
+      render: (value, row) => (
+        <div>
+          <Text strong style={{ fontSize: 12 }}>{value || "—"}</Text>
+          {row.employeeEmbId ? (
+            <div><Text type="secondary" style={{ fontSize: 10 }}>{row.employeeEmbId}</Text></div>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      title: "Section / Unit",
+      dataIndex: "section",
+      key: "section",
+      width: 160,
+      render: (value, row) => (
+        <Text style={{ fontSize: 11 }}>{[row.division, value].filter(Boolean).join(" · ") || "—"}</Text>
+      ),
+    },
+    {
+      title: "IIS Ref No.",
+      dataIndex: "transactionNo",
+      key: "transactionNo",
+      width: 130,
+      render: (value) => <Text code style={{ fontSize: 10 }}>{value || "—"}</Text>,
+    },
+    {
+      title: "Details",
+      dataIndex: "companyName",
+      key: "companyName",
+      width: 200,
+      ellipsis: true,
+      render: (value, row) => <Text style={{ fontSize: 11 }}>{value || row.subject || "—"}</Text>,
+    },
+    {
+      title: "Original Date",
+      dataIndex: "transactionDate",
+      key: "transactionDate",
+      width: 120,
+      sorter: true,
+      render: fmtDate,
+    },
+    {
+      title: "Aging (days)",
+      dataIndex: "agingDaysBeforeResolution",
+      key: "agingDaysBeforeResolution",
+      width: 110,
+      align: "center",
+      sorter: true,
+      render: (value) => <Tag color={agingColor(value)} style={{ fontSize: 11 }}>{Number(value) || 0}d</Tag>,
+    },
+    {
+      title: "Resolved Date",
+      dataIndex: "resolvedAt",
+      key: "resolvedAt",
+      width: 160,
+      defaultSortOrder: "descend",
+      sorter: true,
+      render: fmtDateTime,
+    },
+    {
+      title: "Resolved By",
+      dataIndex: "resolvedBy",
+      key: "resolvedBy",
+      width: 170,
+      sorter: true,
+      ellipsis: true,
+      render: (value) => <Text style={{ fontSize: 11 }}>{value || "system"}</Text>,
+    },
+    {
+      title: "Status",
+      dataIndex: "resolvedStatus",
+      key: "resolvedStatus",
+      width: 110,
+      render: (value) => <Tag color="success" style={{ fontSize: 10 }}>{value || "Resolved"}</Tag>,
+    },
+    {
+      title: "Remarks",
+      dataIndex: "remarks",
+      key: "remarks",
+      width: 240,
+      ellipsis: true,
+      render: (value) => (
+        <Tooltip title={value}>
+          <Text type="secondary" style={{ fontSize: 11 }}>{value || "—"}</Text>
+        </Tooltip>
+      ),
+    },
+  ];
+
+  const applySearch = () => setSearch(searchInput);
+  const resetFilters = () => {
+    setSearchInput("");
+    setSearch("");
+    setSorter({ field: "resolvedAt", order: "descend" });
+  };
+
+  return (
+    <Flex vertical gap={12}>
+      <Card size="small">
+        <Flex gap={8} wrap="wrap" align="center">
+          <Input
+            style={{ width: 300 }}
+            prefix={<SearchOutlined />}
+            placeholder="Search employee, ref no, section, resolver…"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            onPressEnter={applySearch}
+            allowClear
+          />
+          <Button icon={<SearchOutlined />} onClick={applySearch}>Search</Button>
+          <Button icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
+        </Flex>
+      </Card>
+
+      <Card
+        size="small"
+        title={<Space><SafetyCertificateOutlined /> Resolved IIS Transactions</Space>}
+        extra={<Text type="secondary" style={{ fontSize: 12 }}>{total.toLocaleString()} resolved</Text>}
+      >
+        <Table
+          className="iis-monitoring-table"
+          rowKey="id"
+          size="small"
+          loading={loading}
+          dataSource={rows}
+          columns={columns}
+          scroll={{ x: 1500, y: "calc(100vh - 360px)" }}
+          pagination={{
+            current: pagination.current,
+            pageSize: pagination.pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: [10, 25, 50, 100],
+            showTotal: (count) => `${count.toLocaleString()} resolved transaction${count === 1 ? "" : "s"}`,
+          }}
+          onChange={(nextPagination, _filters, tableSorter) => {
+            const nextSorter = tableSorter?.order
+              ? { field: tableSorter.field, order: tableSorter.order }
+              : { field: "resolvedAt", order: "descend" };
+            setSorter(nextSorter);
+            load(
+              { current: nextPagination.current, pageSize: nextPagination.pageSize },
+              nextSorter,
+              search,
+            );
+          }}
+          locale={{ emptyText: loading ? "Loading…" : "No resolved IIS transactions yet." }}
+        />
+      </Card>
+    </Flex>
+  );
+}
+
 const TAB_DEFS = [
   {
     key: "system",
@@ -3528,6 +3747,12 @@ const TAB_DEFS = [
     icon: <DatabaseOutlined />,
     text: "RAW Data",
     children: <RawDataTab />,
+  },
+  {
+    key: "resolved-iis",
+    icon: <SafetyCertificateOutlined />,
+    text: "Resolved IIS Transactions",
+    children: <ResolvedIisTab />,
   },
   {
     key: "logs",

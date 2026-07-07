@@ -49,7 +49,9 @@ import ResignedEmployeesTable from "../components/ResignedEmployeesTable.jsx";
 import { personnelApi, transactionApi } from "../services/api.js";
 import { canEdit, hasAccess } from "../utils/accessPolicy.js";
 import { secureSessionStorage } from "../utils/secureStorage.js";
-import ExcelJS from "exceljs";
+// ExcelJS is lazily imported (see below) to keep the ~22MB CJS/UMD library out
+// of the initial bundle and out of Vite's dev dependency-optimizer batch.
+const loadExcelJS = async () => (await import("exceljs")).default;
 
 const { Title, Text } = Typography;
 const PERSONNEL_CACHE_KEY = "iis.personnel.rows";
@@ -414,7 +416,7 @@ function ServerImportDrawer({ open, rows, onClose, onConfirm }) {
       title={`Import Preview — ${rows.length} row${rows.length !== 1 ? "s" : ""}`}
       open={open}
       onClose={onClose}
-      width={720}
+      width="min(720px, 95vw)"
       footer={
         <Space>
           <Button onClick={onClose}>Cancel</Button>
@@ -614,7 +616,7 @@ function PersonnelImportDrawer({ open, rows, onClose, onConfirm, loading }) {
       title={`Personnel Import Preview — ${rows.length} row${rows.length !== 1 ? "s" : ""}`}
       open={open}
       onClose={onClose}
-      width={760}
+      width="min(760px, 95vw)"
       footer={
         <Space>
           <Button onClick={onClose}>Cancel</Button>
@@ -727,6 +729,7 @@ function ServersTab() {
       const reader = new FileReader();
       reader.onload = async (e) => {
         try {
+          const ExcelJS = await loadExcelJS();
           const workbook = new ExcelJS.Workbook();
           await workbook.xlsx.load(e.target.result);
           const ws = workbook.worksheets[0];

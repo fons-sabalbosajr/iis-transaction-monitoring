@@ -2,7 +2,8 @@ import { getCachedIisAnalytics, getIisCacheStatus, refreshIisDataCachesNow } fro
 import { loadDataVizMonitoringRows, loadUnitHistory, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
 import { formatUtcDateLabel, mergeMonitoringRowsWithUploadBatch, shouldUseLatestUploadBatch, toDateKey } from '../utils/iisTransactionAnalytics.js';
 import { normalizeSection } from '../utils/sectionAliases.js';
-import { logActivity } from '../models/Log.js';
+import { Log, logActivity } from '../models/Log.js';
+import IISUploadBatch from '../models/IISUploadBatch.js';
 
 const sectionName = (value) => String(value || '').trim() || 'Unassigned';
 
@@ -64,12 +65,73 @@ const workbookTrend = (monthlyTotals = [], uploadBatch = null) => {
   return points.sort((left, right) => left.key.localeCompare(right.key));
 };
 
+/**
+ * Reconstructs the TOTAL extracted IIS transaction records per upload DATE, so
+ * the dashboard can compare the latest uploaded Excel against the immediately
+ * previous one. This is deliberately date-based (not the mutable per-row
+ * `uploadedAt` in iis-data, which gets re-stamped when overlapping transactions
+ * reappear in a later upload and therefore under-counts prior dates).
+ *
+ * Sources, in priority order (both keyed by upload date, never hardcoded):
+ *   1. IISUploadBatch manifests — the durable per-upload backup (sum of each
+ *      uploaded file's extracted row count for that date).
+ *   2. Import activity logs — every upload session records its client-declared
+ *      extracted row count (`meta.expectedRows`); we de-duplicate chunks per
+ *      session, then sum sessions per upload date. Covers dates that predate the
+ *      manifest. Only fills dates the manifests don't already provide.
+ *
+ * @returns {Promise<Array<{ dateKey: string, total: number, source: string }>>}
+ *          sorted newest upload date first.
+ */
+const computeUploadDateTotals = async () => {
+  const byDate = new Map(); // dateKey -> { total, source }
+
+  try {
+    const manifestTotals = await IISUploadBatch.aggregate([
+      { $match: { uploadDateKey: { $nin: [null, ''] } } },
+      { $group: { _id: '$uploadDateKey', total: { $sum: { $ifNull: ['$totalRows', '$parsedRows'] } } } },
+    ]).option({ maxTimeMS: 8000 });
+    manifestTotals.forEach(({ _id, total }) => {
+      if (_id && total > 0) byDate.set(_id, { total, source: 'manifest' });
+    });
+  } catch {
+    // Best-effort: fall through to the log-based reconstruction.
+  }
+
+  try {
+    const logTotals = await Log.aggregate([
+      {
+        $match: {
+          action: { $in: ['iis_transactions.import_chunk', 'iis_transactions.import_completed'] },
+          'meta.uploadSessionId': { $nin: [null, ''] },
+        },
+      },
+      // One row per upload session (expectedRows is constant across its chunks).
+      { $group: { _id: '$meta.uploadSessionId', expectedRows: { $max: '$meta.expectedRows' }, uploadedAt: { $first: '$meta.uploadedAt' } } },
+      // Sum the sessions that share an upload date.
+      { $group: { _id: { $substr: [{ $toString: '$uploadedAt' }, 0, 10] }, total: { $sum: '$expectedRows' } } },
+    ]).option({ maxTimeMS: 8000 });
+    logTotals.forEach(({ _id, total }) => {
+      if (_id && total > 0 && !byDate.has(_id)) byDate.set(_id, { total, source: 'logs' });
+    });
+  } catch {
+    // Best-effort: caller falls back to analytics / workbook totals.
+  }
+
+  return [...byDate.entries()]
+    .map(([dateKey, { total, source }]) => ({ dateKey, total, source }))
+    .sort((left, right) => right.dateKey.localeCompare(left.dateKey));
+};
+
 const buildDashboardAnalyticsPayload = async () => {
-  const [analytics, weeklyHistory, unitHistory, dataViz] = await Promise.all([
+  const [analytics, weeklyHistory, unitHistory, dataViz, uploadDateTotals] = await Promise.all([
     getCachedIisAnalytics(),
     loadWeeklyHistory(),
     loadUnitHistory(),
     loadDataVizMonitoringRows(),
+    // Total extracted records per upload date (latest first), used for the
+    // current-vs-previous "Total IIS Transactions" comparison.
+    computeUploadDateTotals(),
   ]);
   const workbookRows = dataViz.rows || [];
   const useWorkbook = workbookRows.length > 0 && weeklyHistory.snapshots.length > 0;
@@ -82,6 +144,29 @@ const buildDashboardAnalyticsPayload = async () => {
     || null;
   const totalTransactions = useUploadBatch ? uploadBatch.count : (useWorkbook ? weeklyHistory.latestTotal : analytics.totalTransactions);
   const previousTotalTransactions = useUploadBatch && useWorkbook ? weeklyHistory.latestTotal : (useWorkbook ? weeklyHistory.previousTotal : analytics.previousTotalTransactions || 0);
+
+  // "Total IIS Transactions" reflects the ACTUAL number of extracted IIS
+  // transaction records for each upload date. `current` is the latest uploaded
+  // Excel's extracted total; `previous` is the immediately previous upload
+  // date's extracted total — reconstructed from the durable upload manifests /
+  // import logs (see computeUploadDateTotals) so it is NOT the re-stamped
+  // residual left in iis-data for older dates. Nothing here is hardcoded.
+  //
+  // Fallback chain (only when no upload-date history exists): the live latest
+  // upload-wave count from iis-data, then the workbook / analytics totals.
+  const reconstructedCurrentTotal = Number(uploadDateTotals?.[0]?.total || 0);
+  const reconstructedPreviousTotal = Number(uploadDateTotals?.[1]?.total || 0);
+  const latestUploadCount = analytics.latestUploadBatch?.count || 0;
+  const previousUploadCount = analytics.previousUploadBatch?.count || 0;
+  // Keep the (already-validated) latest distinct-row count as the current value
+  // when available — the latest upload date is never re-stamped, so iis-data is
+  // accurate for it; use the reconstruction as a fallback.
+  const generalCurrentTotal = latestUploadCount || reconstructedCurrentTotal || weeklyHistory.latestTotal || analytics.totalTransactions || 0;
+  const generalPreviousTotal = reconstructedPreviousTotal || previousUploadCount || weeklyHistory.previousTotal || analytics.previousTotalTransactions || 0;
+  const generalDifference = generalCurrentTotal - generalPreviousTotal;
+  const generalPercentageChange = generalPreviousTotal
+    ? Math.round((generalDifference / generalPreviousTotal) * 10000) / 100
+    : 0;
   const rawUnitTrend = useUploadBatch ? analytics.unitTrend : (useWorkbook ? unitHistory.snapshots : analytics.unitTrend);
   const unitTrend = rawUnitTrend.map((point) => ({
     ...point,
@@ -121,6 +206,15 @@ const buildDashboardAnalyticsPayload = async () => {
     transactionSummary: {
       totalTransactions,
       previousTotalTransactions,
+      // Explicit workbook-sourced General Totals for the "Total IIS
+      // Transactions" card (current vs previous snapshot).
+      generalTotal: {
+        current: generalCurrentTotal,
+        previous: generalPreviousTotal,
+        difference: generalDifference,
+        percentageChange: generalPercentageChange,
+        comparisonLabel: (reconstructedPreviousTotal || latestUploadCount) ? 'vs previous upload' : 'vs previous extraction',
+      },
       latestUploadCount: totalTransactions,
       latestTime: useUploadBatch ? uploadDisplayTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime),
       latestDataTime: useUploadBatch ? uploadDisplayTime : (useWorkbook ? latestWeekly?.date?.getTime?.() || latestWeekly?.date || dataViz.latestDate : analytics.latestDataTime || analytics.latestUploadTime),

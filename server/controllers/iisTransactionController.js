@@ -1,5 +1,7 @@
+import ExcelJS from 'exceljs';
 import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
+import IISUploadBatch from '../models/IISUploadBatch.js';
 import { logActivity } from '../models/Log.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
 import { getCachedIisAnalytics, getCachedReceiverGroups, invalidateIisDataCache } from '../services/iisDataCacheService.js';
@@ -174,6 +176,45 @@ const getLatestUploadFilter = async () => {
   const batch = selectLatestUploadBatch(uploadRows);
   if (!batch?.endTime) return null;
   return { uploadedAt: { $gte: new Date(batch.startTime), $lte: new Date(batch.endTime) } };
+};
+
+// Persist a file-level backup/manifest of an Excel upload (metadata, upload
+// date, extracted transaction count, insert/update accounting) into MongoDB.
+// All chunks of one upload session collapse into a single manifest via batchKey,
+// with the per-chunk counts accumulated. Best-effort by design: a manifest
+// failure must never fail the actual data import.
+const recordUploadBatchManifest = async (uploadMeta, actor) => {
+  const uploadedAt = uploadMeta.uploadedAt ? new Date(uploadMeta.uploadedAt) : new Date();
+  const uploadDateKey = toDateKey(uploadedAt.getTime());
+  const sourceFile = uploadMeta.sourceFile || 'unknown';
+  // Prefer the upload session id so a chunked upload of one file is one manifest;
+  // fall back to date+file so uploads without a session id still de-duplicate.
+  const batchKey = uploadMeta.uploadSessionId
+    ? `session:${uploadMeta.uploadSessionId}`
+    : `${uploadDateKey}:${sourceFile}`;
+  await IISUploadBatch.updateOne(
+    { batchKey },
+    {
+      $setOnInsert: { batchKey, firstUploadedAt: uploadedAt },
+      $set: {
+        uploadSessionId: uploadMeta.uploadSessionId || '',
+        uploadDateKey,
+        fileName: uploadMeta.sourceFile || '',
+        // Client-declared extracted row count (identical on every chunk).
+        totalRows: Math.max(Number(uploadMeta.expectedRows) || 0, 0),
+        importedBy: actor || 'system',
+        lastUploadedAt: uploadedAt,
+      },
+      $max: { chunkCount: Number(uploadMeta.chunkCount) || 0 },
+      $inc: {
+        parsedRows: Number(uploadMeta.parsed) || 0,
+        insertedCount: Number(uploadMeta.inserted) || 0,
+        updatedCount: Number(uploadMeta.updated) || 0,
+      },
+      $addToSet: { sourceFiles: sourceFile },
+    },
+    { upsert: true },
+  );
 };
 
 const logTransactionActivity = (req, action, details, meta = {}, level = 'info') => logActivity({
@@ -512,6 +553,11 @@ export const importTransactions = async (req, res, next) => {
     if (uploadMeta.chunkCount && uploadMeta.chunkIndex === uploadMeta.chunkCount) {
       logTransactionActivity(req, 'iis_transactions.import_completed', `Completed IIS Excel upload with ${uploadMeta.expectedRows.toLocaleString()} parsed row${uploadMeta.expectedRows === 1 ? '' : 's'}.`, uploadMeta);
     }
+
+    // File-level MongoDB backup of the upload (metadata + extracted count). Kept
+    // best-effort so a manifest write never blocks or fails the data import.
+    await recordUploadBatchManifest(uploadMeta, req.user?.email || req.user?.name || 'system')
+      .catch((err) => console.warn('[iis-upload-manifest] failed to record upload manifest:', err?.message || err));
     return res.status(201).json({
       parsed: rows.length,
       inserted,
@@ -568,21 +614,53 @@ const GLITCH_CANDIDATE_FILTER = {
   ],
 };
 
+// Only the fields the glitch grouping/scoring, subtable display and export
+// actually use — avoids hydrating the ~30-field TRANSACTION_LIST_FIELDS for
+// every candidate row (roughly halves the payload/serialization cost).
+const GLITCH_CANDIDATE_FIELDS = [
+  'transactionKey', 'transactionNo', 'companyName', 'subject', 'type', 'status',
+  'receiverName', 'receiverEmployee', 'receiverMatchStatus',
+  'dateStarted', 'dateLastActed', 'daysFromLastActed', 'transactionDate',
+  'createdAt', 'glitchResolved',
+].join(' ');
+
 // In-memory candidate cache so pagination / filter changes don't re-scan Mongo.
+// Stale-while-revalidate (like the analytics cache): after the TTL, the existing
+// snapshot is served immediately while a single background scan refreshes it, so
+// IIS Glitches never blocks on a full candidate scan except on a cold cache.
 let _glitchCandidateCache = { rows: null, at: 0 };
-const GLITCH_CACHE_TTL_MS = 5 * 60 * 1000;
-const invalidateGlitchCache = () => { _glitchCandidateCache = { rows: null, at: 0 }; };
+let _glitchCandidateRequest = null;
+const GLITCH_CACHE_TTL_MS = 30 * 60 * 1000;
+
+const fetchGlitchCandidates = () => {
+  if (_glitchCandidateRequest) return _glitchCandidateRequest; // de-dupe concurrent scans
+  _glitchCandidateRequest = IISTransaction.find(GLITCH_CANDIDATE_FILTER)
+    .select(GLITCH_CANDIDATE_FIELDS)
+    .lean()
+    .maxTimeMS(30000)
+    .then((rows) => {
+      _glitchCandidateCache = { rows, at: Date.now() };
+      return rows;
+    })
+    .finally(() => { _glitchCandidateRequest = null; });
+  return _glitchCandidateRequest;
+};
+
+const invalidateGlitchCache = () => {
+  _glitchCandidateCache = { rows: null, at: 0 };
+  // Warm a fresh snapshot in the background so the next glitch request doesn't
+  // block on the rebuild after a resolve/upload.
+  fetchGlitchCandidates().catch(() => {});
+};
 
 const loadGlitchCandidates = async () => {
-  if (_glitchCandidateCache.rows && (Date.now() - _glitchCandidateCache.at) < GLITCH_CACHE_TTL_MS) {
+  const fresh = _glitchCandidateCache.rows && (Date.now() - _glitchCandidateCache.at) < GLITCH_CACHE_TTL_MS;
+  if (fresh) return _glitchCandidateCache.rows;
+  if (_glitchCandidateCache.rows) {
+    fetchGlitchCandidates().catch(() => {}); // SWR: refresh in background, serve stale now
     return _glitchCandidateCache.rows;
   }
-  const rows = await IISTransaction.find(GLITCH_CANDIDATE_FILTER)
-    .select(`${TRANSACTION_LIST_FIELDS} glitchResolved`)
-    .lean()
-    .maxTimeMS(30000);
-  _glitchCandidateCache = { rows, at: Date.now() };
-  return rows;
+  return fetchGlitchCandidates();
 };
 
 const agingDaysOf = (row, nowMs) => {
@@ -597,6 +675,15 @@ const rowAgingDays = (row, nowMs) => {
   const source = Number(row.daysFromLastActed);
   if (Number.isFinite(source) && source > 0) return source;
   return agingDaysOf(row, nowMs);
+};
+
+// Resigned COS detection — relies on the HR-PMS employment fields synced onto
+// the matched personnel account (status: 'Resigned', employeeType: 'COS').
+// Kept generic (no hardcoded employee names) so it tracks the HR-PMS source.
+const isResignedCos = (account) => {
+  if (!account) return false;
+  return String(account.status || '').trim().toLowerCase() === 'resigned'
+    && String(account.employeeType || '').trim().toUpperCase() === 'COS';
 };
 
 // Stable per-employee grouping key (prefers the matched account id).
@@ -648,6 +735,7 @@ export const getIisGlitches = async (req, res, next) => {
     const search = cleanText(req.query.search || req.query.employeeName).toLowerCase();
     const employeeId = cleanText(req.query.employeeId);
     const statusFilter = splitMonitoringParam(req.query.status);
+    const resignedCosOnly = ['true', '1'].includes(String(req.query.resignedCos ?? req.query.resignedCosOnly).toLowerCase());
     const sortBy = ['avgProcessingDays', 'affectedCount', 'employeeName', 'oldestStaleDate', 'latestValidDate'].includes(req.query.sortBy)
       ? req.query.sortBy : 'avgProcessingDays';
     const sortOrder = req.query.sortOrder === 'asc' ? 1 : -1;
@@ -674,6 +762,9 @@ export const getIisGlitches = async (req, res, next) => {
             name: row.receiverEmployee.name || '',
             division: row.receiverEmployee.division || '',
             section: row.receiverEmployee.section || '',
+            // HR-PMS employment fields (used to flag resigned COS employees).
+            employeeType: row.receiverEmployee.employeeType || '',
+            status: row.receiverEmployee.status || '',
           } : null,
           matchStatus: row.receiverMatchStatus || (row.receiverEmployee ? 'matched' : 'unmatched'),
           agings: [], affected: 0, oldestStale: 0, latestValid: 0,
@@ -716,6 +807,7 @@ export const getIisGlitches = async (req, res, next) => {
     if (search) rows = rows.filter((row) => row.employeeName.toLowerCase().includes(search) || (row.matchedAccount?.embId || '').toLowerCase().includes(search));
     if (employeeId) rows = rows.filter((row) => row.matchedAccount?._id === employeeId);
     if (glitchType) rows = rows.filter((row) => row.glitchTypes.some((entry) => entry.type === glitchType));
+    if (resignedCosOnly) rows = rows.filter((row) => isResignedCos(row.matchedAccount));
 
     rows.sort((left, right) => {
       const leftValue = left[sortBy];
@@ -753,11 +845,15 @@ export const getIisGlitches = async (req, res, next) => {
 };
 
 // Lazy-loaded affected transactions for a single flagged employee (row expand).
+// Server-side paginated so an employee with many aging transactions never ships
+// its full list to the client. Only computed when the row is expanded.
 export const getIisGlitchEmployeeTransactions = async (req, res, next) => {
   try {
     const key = cleanText(req.query.employeeKey);
     if (!key) return res.status(400).json({ message: 'employeeKey is required.' });
     const agingThreshold = Math.max(1, parseInt(req.query.agingThreshold, 10) || GLITCH_AGING_DEFAULT);
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize ?? req.query.limit, 10) || 10));
 
     const candidates = await loadGlitchCandidates();
     const nowMs = Date.now();
@@ -777,7 +873,9 @@ export const getIisGlitchEmployeeTransactions = async (req, res, next) => {
       });
     });
     transactions.sort((left, right) => (right.agingDays || 0) - (left.agingDays || 0));
-    return res.json({ data: transactions, total: transactions.length });
+    const total = transactions.length;
+    const paged = transactions.slice((page - 1) * pageSize, page * pageSize);
+    return res.json({ data: paged, total, page, pageSize });
   } catch (error) {
     return next(error);
   }
@@ -823,6 +921,292 @@ export const resolveIisGlitch = async (req, res, next) => {
     );
 
     return res.json({ data: toPublicTransaction(transaction.toObject()) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// PATCH /api/iis-transactions/glitches/resolve-bulk
+// Resolves MANY IIS glitch transactions in one request (e.g. every extremely
+// aging transaction selected for one employee). Already-resolved transactions
+// are skipped, and each update is guarded by `glitchResolved: { $ne: true }` so
+// repeated/duplicate resolution can never double-apply or corrupt glitch counts.
+// Resolved transactions drop out of the flagged/aging calculations because the
+// glitch candidate scan filters on `glitchResolved: { $ne: true }`.
+export const resolveIisGlitchesBulk = async (req, res, next) => {
+  try {
+    const justification = cleanText(req.body?.justification);
+    if (justification.length < 5) {
+      return res.status(400).json({ message: 'A justification of at least 5 characters is required to resolve glitches.' });
+    }
+    const action = cleanText(req.body?.resolutionAction) || 'close';
+    const resolvedStatus = cleanText(req.body?.resolvedStatus) || 'Closed';
+
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = [...new Set(rawIds.map((id) => cleanText(id)).filter(Boolean))];
+    if (ids.length === 0) {
+      return res.status(400).json({ message: 'Select at least one transaction to resolve.' });
+    }
+    if (ids.length > 500) {
+      return res.status(400).json({ message: 'You can resolve at most 500 transactions at once.' });
+    }
+
+    // Fetch only the still-unresolved matches; each may be keyed by transactionKey or _id.
+    const orFilters = ids.flatMap((id) => idFilter(id).$or);
+    const transactions = await IISTransaction.find({
+      $and: [{ $or: orFilters }, { glitchResolved: { $ne: true } }],
+    });
+
+    const resolvedBy = req.user?.email || req.user?.name || 'system';
+    const now = new Date();
+    const ops = transactions.map((transaction) => ({
+      updateOne: {
+        // Re-check glitchResolved in the filter so concurrent resolves can't double-apply.
+        filter: { _id: transaction._id, glitchResolved: { $ne: true } },
+        update: {
+          $set: {
+            previousStatus: transaction.status || '',
+            status: resolvedStatus,
+            resolvedStatus,
+            resolutionAction: action,
+            resolutionJustification: justification,
+            resolvedBy,
+            resolvedAt: now,
+            glitchResolved: true,
+          },
+        },
+      },
+    }));
+
+    let resolved = 0;
+    if (ops.length) {
+      const result = await IISTransaction.bulkWrite(ops, { ordered: false });
+      resolved = result.modifiedCount || 0;
+    }
+    const skipped = ids.length - resolved;
+
+    if (resolved > 0) {
+      invalidateIisDataCache();
+      invalidateGlitchCache();
+    }
+    logTransactionActivity(
+      req,
+      'iis_transactions.glitch_resolved_bulk',
+      `Bulk-resolved ${resolved} IIS glitch transaction${resolved === 1 ? '' : 's'} → ${resolvedStatus}.`,
+      { requested: ids.length, resolved, skipped, resolutionAction: action, resolvedStatus, justification },
+      'warn',
+    );
+
+    return res.json({ resolved, requested: ids.length, skipped });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// GET /api/iis-transactions/glitches/resolved
+// Paginated, searchable list of resolved IIS transactions for the Developer
+// Manager > Resolved IIS Transactions tab. Sourced from the live `iis-data`
+// collection (rows flagged glitchResolved:true) — no duplicate store needed. The
+// resolution audit fields (resolvedBy/resolvedAt/status/justification) live on
+// each row and persist even though the row is excluded from active glitch/aging
+// calculations, so the history is retained.
+const RESOLVED_SORT_MAP = {
+  resolvedAt: 'resolvedAt',
+  employeeName: 'receiverName',
+  agingDaysBeforeResolution: 'daysFromLastActed',
+  transactionDate: 'transactionDate',
+  resolvedBy: 'resolvedBy',
+  resolvedStatus: 'resolvedStatus',
+};
+
+export const getResolvedIisTransactions = async (req, res, next) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(200, Math.max(1, parseInt(req.query.pageSize ?? req.query.limit, 10) || 25));
+    const search = cleanText(req.query.search);
+    const sortField = RESOLVED_SORT_MAP[req.query.sortField] || 'resolvedAt';
+    const sortOrder = (req.query.sortOrder === 'ascend' || req.query.sortOrder === 'asc') ? 1 : -1;
+
+    const filter = { glitchResolved: true };
+    if (search) {
+      const regex = parseRegex(search);
+      filter.$or = [
+        { receiverName: regex },
+        { 'receiverEmployee.name': regex },
+        { 'receiverEmployee.embId': regex },
+        { 'receiverEmployee.section': regex },
+        { 'receiverEmployee.division': regex },
+        { transactionNo: regex },
+        { resolvedBy: regex },
+        { resolvedStatus: regex },
+        { companyName: regex },
+        { resolutionJustification: regex },
+      ];
+    }
+
+    const total = await IISTransaction.countDocuments(filter);
+    const rows = await IISTransaction.find(filter)
+      .select('transactionKey transactionNo companyName subject type receiverName receiverEmployee transactionDate dateLastActed daysFromLastActed status previousStatus resolvedStatus resolutionAction resolutionJustification resolvedBy resolvedAt')
+      .sort({ [sortField]: sortOrder, _id: -1 })
+      .skip((page - 1) * pageSize)
+      .limit(pageSize)
+      .lean()
+      .maxTimeMS(15000);
+
+    const data = rows.map((row) => ({
+      id: row.transactionKey,
+      transactionKey: row.transactionKey,
+      transactionNo: row.transactionNo || '',
+      employeeName: row.receiverEmployee?.name || row.receiverName || '',
+      employeeEmbId: row.receiverEmployee?.embId || '',
+      division: row.receiverEmployee?.division || '',
+      section: row.receiverEmployee?.section || '',
+      companyName: row.companyName || '',
+      subject: row.subject || '',
+      transactionType: row.type || '',
+      transactionDate: row.transactionDate || '',
+      agingDaysBeforeResolution: Number(row.daysFromLastActed) || 0,
+      previousStatus: row.previousStatus || '',
+      resolvedStatus: row.resolvedStatus || row.status || '',
+      resolutionAction: row.resolutionAction || '',
+      remarks: row.resolutionJustification || '',
+      resolvedBy: row.resolvedBy || 'system',
+      resolvedAt: row.resolvedAt || null,
+    }));
+
+    return res.json({ data, total, page, pageSize });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// GET /api/iis-transactions/glitches/export
+// Streams an .xlsx of every AFFECTED transaction for the flagged employees that
+// match the current IIS Glitches filters (not just the visible page). Each row
+// includes the IIS Transaction Ref No (transactionNo) so exported glitches can
+// be traced back to the source IIS transaction record.
+export const exportIisGlitches = async (req, res, next) => {
+  try {
+    const agingThreshold = Math.max(1, parseInt(req.query.agingThreshold, 10) || GLITCH_AGING_DEFAULT);
+    const minAverageDays = Math.max(0, Number.isFinite(parseInt(req.query.minAverageDays, 10)) ? parseInt(req.query.minAverageDays, 10) : GLITCH_AVG_DAYS_THRESHOLD);
+    const glitchType = cleanText(req.query.glitchType);
+    const search = cleanText(req.query.search || req.query.employeeName).toLowerCase();
+    const employeeId = cleanText(req.query.employeeId);
+    const statusFilter = splitMonitoringParam(req.query.status);
+    const resignedCosOnly = ['true', '1'].includes(String(req.query.resignedCos ?? req.query.resignedCosOnly).toLowerCase());
+
+    const candidates = await loadGlitchCandidates();
+    const nowMs = Date.now();
+
+    let scoped = candidates;
+    if (statusFilter.length) scoped = scoped.filter((row) => statusFilter.includes(row.status));
+    scoped = buildDateRangeFilter(scoped, req.query.dateFrom, req.query.dateTo);
+
+    // Group candidate transactions per employee, keeping each affected row so
+    // the export can emit one line per traceable IIS transaction.
+    const groups = new Map();
+    scoped.forEach((row) => {
+      const key = glitchEmployeeKey(row);
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          employeeName: row.receiverEmployee?.name || row.receiverName || 'Unassigned Receiver',
+          matchedAccount: row.receiverEmployee || null,
+          matchStatus: row.receiverMatchStatus || (row.receiverEmployee ? 'matched' : 'unmatched'),
+          agings: [], affected: 0, types: new Set(), affectedRows: [],
+        });
+      }
+      const group = groups.get(key);
+      const aging = rowAgingDays(row, nowMs);
+      if (aging != null) group.agings.push(aging);
+      const glitch = detectGlitch(row, nowMs, agingThreshold);
+      if (glitch) group.types.add(glitch.type);
+      const isAffected = glitch != null || (aging != null && aging >= agingThreshold);
+      if (isAffected) {
+        group.affected += 1;
+        group.affectedRows.push({ row, aging, glitch });
+      }
+    });
+
+    // Score + filter employees with the SAME rules as getIisGlitches so the
+    // export mirrors exactly what the table would show for these filters.
+    let employees = [...groups.values()].map((group) => {
+      const avg = group.agings.length ? group.agings.reduce((sum, value) => sum + value, 0) / group.agings.length : 0;
+      return {
+        ...group,
+        avgProcessingDays: Math.round(avg * 10) / 10,
+        glitchReason: buildEmployeeGlitchReason(avg, group.affected, [...group.types], minAverageDays),
+      };
+    }).filter((group) => group.avgProcessingDays >= minAverageDays && group.affected > 0);
+
+    if (search) employees = employees.filter((group) => group.employeeName.toLowerCase().includes(search) || (group.matchedAccount?.embId || '').toLowerCase().includes(search));
+    if (employeeId) employees = employees.filter((group) => String(group.matchedAccount?._id || '') === employeeId);
+    if (glitchType) employees = employees.filter((group) => group.types.has(glitchType));
+    if (resignedCosOnly) employees = employees.filter((group) => isResignedCos(group.matchedAccount));
+
+    // Flatten to one row per affected IIS transaction.
+    const exportRows = [];
+    employees.forEach((group) => {
+      group.affectedRows.forEach(({ row, glitch }) => {
+        const type = glitch?.type || 'stale_open';
+        const derivedTime = parseIisDateTime(row.transactionDate || row.dateLastActed || row.dateStarted);
+        exportRows.push({
+          employeeName: group.employeeName,
+          employeeId: group.matchedAccount?.embId || '',
+          employeeStatus: group.matchedAccount?.status || '',
+          matchStatus: group.matchStatus || '',
+          // IIS Transaction Ref No — required for traceability back to the source record.
+          refNo: cleanText(row.transactionNo) || row.transactionKey || '',
+          transactionDate: row.transactionDate || (derivedTime ? toDateKey(derivedTime) : ''),
+          transactionType: row.type || '',
+          receiver: row.receiverName || '',
+          office: group.matchedAccount?.division || group.matchedAccount?.section || '',
+          glitchType: GLITCH_LABELS[type] || type,
+          glitchReason: glitch?.reason || group.glitchReason || '',
+          remaining: group.affected,
+          dateDetected: row.createdAt ? new Date(row.createdAt).toISOString().slice(0, 10) : '',
+        });
+      });
+    });
+
+    // Validation: surface any rows that could not be traced to a ref no.
+    const missingRef = exportRows.filter((entry) => !entry.refNo).length;
+    if (missingRef > 0) {
+      console.warn(`[iis-glitches-export] ${missingRef}/${exportRows.length} exported rows are missing an IIS Transaction Ref No.`);
+    }
+
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('IIS Glitches');
+    sheet.columns = [
+      { header: 'Employee Name', key: 'employeeName', width: 26 },
+      { header: 'Employee ID', key: 'employeeId', width: 16 },
+      { header: 'Employee Status', key: 'employeeStatus', width: 16 },
+      { header: 'Match Status', key: 'matchStatus', width: 14 },
+      { header: 'IIS Transaction Ref No', key: 'refNo', width: 22 },
+      { header: 'Transaction Date', key: 'transactionDate', width: 16 },
+      { header: 'Transaction Type', key: 'transactionType', width: 22 },
+      { header: 'Receiver', key: 'receiver', width: 24 },
+      { header: 'Office / Division', key: 'office', width: 22 },
+      { header: 'Glitch Type', key: 'glitchType', width: 20 },
+      { header: 'Glitch Reason', key: 'glitchReason', width: 50 },
+      { header: 'Remaining IIS Transactions', key: 'remaining', width: 22 },
+      { header: 'Date Detected', key: 'dateDetected', width: 14 },
+    ];
+    sheet.getRow(1).font = { bold: true };
+    exportRows.forEach((entry) => sheet.addRow(entry));
+
+    logTransactionActivity(
+      req,
+      'iis_transactions.glitch_export',
+      `Exported ${exportRows.length} IIS glitch transaction${exportRows.length === 1 ? '' : 's'} across ${employees.length} flagged employee${employees.length === 1 ? '' : 's'}.`,
+      { rowCount: exportRows.length, employees: employees.length, missingRef },
+    );
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="iis-glitches-export-${stamp}.xlsx"`);
+    await workbook.xlsx.write(res);
+    return res.end();
   } catch (error) {
     return next(error);
   }
