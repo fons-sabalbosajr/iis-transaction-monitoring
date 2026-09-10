@@ -121,7 +121,9 @@ Use this template and replace placeholders:
 NODE_ENV=production
 MONGO_URI=mongodb+srv://USERNAME:PASSWORD@HOST/DATABASE?retryWrites=true&w=majority
 MONGO_URI_HRPMS=mongodb+srv://USERNAME:PASSWORD@HOST/HRPMS_DATABASE?retryWrites=true&w=majority
-PORT=5000
+# This box hosts several EMB APIs. Port 5000 belongs to embr3-hr-api; the IIS
+# API runs on 5100. Confirm with `ss -lptn | grep -i node` before choosing.
+PORT=5100
 HOST=127.0.0.1
 CLIENT_URL=https://YOUR_DOMAIN
 JWT_SECRET=REPLACE_WITH_64_PLUS_RANDOM_CHARS
@@ -197,7 +199,13 @@ Run the command printed by `pm2 startup systemd`, then verify:
 ```bash
 pm2 status
 pm2 logs embr3-iis-api --lines 80
-curl http://127.0.0.1:5000/api/health
+curl http://127.0.0.1:5100/api/health
+
+# Confirm gzip is active. /api/health is under the 1 KB threshold and is
+# deliberately NOT compressed, so measure a real payload instead.
+# Expect roughly 30 KB gzipped against 750 KB plain.
+curl -s -o /dev/null -w 'gzip:  %{size_download} bytes\n' -H 'Accept-Encoding: gzip' http://127.0.0.1:5100/api/dashboard/public
+curl -s -o /dev/null -w 'plain: %{size_download} bytes\n' -H 'Accept-Encoding: identity' http://127.0.0.1:5100/api/dashboard/public
 ```
 
 ## 7. Configure Nginx
@@ -221,7 +229,7 @@ server {
     client_max_body_size 80m;
 
     location /api/ {
-        proxy_pass http://127.0.0.1:5000/api/;
+        proxy_pass http://127.0.0.1:5100/api/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -248,7 +256,7 @@ server {
     client_max_body_size 80m;
 
     location /api/ {
-        proxy_pass http://127.0.0.1:5000/api/;
+        proxy_pass http://127.0.0.1:5100/api/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -372,5 +380,5 @@ nginx -t
 systemctl reload nginx
 
 pm2 status
-curl -I http://127.0.0.1:5000/api/health
+curl -I http://127.0.0.1:5100/api/health
 curl -I http://72.61.125.232
