@@ -48,12 +48,18 @@ export default defineConfig(({ command, mode }) => {
           // Only isolate the two heaviest, independent libraries. ExcelJS ships
           // an already-minified bundle and is lazy-loaded; React is shared by
           // every route. We deliberately do NOT force all of antd into one
-          // chunk — letting Rollup split it per-route keeps each chunk small
+          // chunk — letting the bundler split it per-route keeps each chunk small
           // enough for esbuild to minify without spiking memory, and improves
           // route-level load performance.
-          manualChunks: {
-            exceljs: ['exceljs'],
-            'react-vendor': ['react', 'react-dom', 'react-router-dom']
+          //
+          // Written as a function rather than the object form: Vite 8 bundles
+          // with Rolldown, which accepts only the function signature and fails
+          // the build outright on the object map ("manualChunks is not a
+          // function") after transforming every module.
+          manualChunks(id) {
+            if (id.includes('node_modules/exceljs')) return 'exceljs';
+            if (/node_modules[\\/](react|react-dom|react-router|react-router-dom)[\\/]/.test(id)) return 'react-vendor';
+            return undefined;
           }
         }
       }

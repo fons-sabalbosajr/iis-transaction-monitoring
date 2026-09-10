@@ -12,12 +12,17 @@ import {
   DashboardOutlined,
   DatabaseOutlined,
   EnvironmentOutlined,
+  EyeOutlined,
   FieldTimeOutlined,
   FundProjectionScreenOutlined,
   GlobalOutlined,
   IdcardOutlined,
   InfoCircleOutlined,
+  LockOutlined,
+  LoginOutlined,
   MenuOutlined,
+  MessageOutlined,
+  NodeIndexOutlined,
   PartitionOutlined,
   PhoneOutlined,
   PieChartOutlined,
@@ -49,6 +54,7 @@ import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import bgEmb from '../assets/bgemb.webp';
 import emblogo from '../assets/emblogo.svg';
+import VeraFlameIcon from '../components/vera/VeraFlameIcon.jsx';
 import { secureStorage } from '../utils/secureStorage.js';
 import './landing.css';
 
@@ -83,6 +89,7 @@ const BRAND = {
 const NAV_LINKS = [
   { key: 'features', label: 'Features' },
   { key: 'dashboards', label: 'Dashboards' },
+  { key: 'vera', label: 'VERA' },
   { key: 'workflow', label: 'Workflow' }
 ];
 
@@ -151,6 +158,44 @@ const DASHBOARD_PREVIEWS = [
   { icon: <AlertOutlined />, title: 'IIS Glitches', metric: '99.2%', label: 'Resolution Rate', status: 'Stable', tag: 'green', bar: '#16a34a', progress: 99 },
   { icon: <GlobalOutlined />, title: 'Public Dashboard', metric: '100%', label: 'Visibility Score', status: 'Active', tag: 'geekblue', bar: '#155e75', progress: 100 },
   { icon: <FieldTimeOutlined />, title: 'Receiver Monitoring', metric: '1.8 days', label: 'Average Processing', status: 'Fast', tag: 'purple', bar: '#7c3aed', progress: 97 }
+];
+
+/* ── VERA capabilities ────────────────────────────────────────────────────
+   Unlike the metrics above, these are NOT placeholders — every line describes
+   behaviour the assistant actually ships with. Keep it that way: this section
+   sets an expectation a visitor will test the moment they sign in.
+   ───────────────────────────────────────────────────────────────────────── */
+const VERA_FEATURES = [
+  {
+    icon: <MessageOutlined />,
+    title: 'Ask in plain language',
+    desc: 'What "average days from last acted" means, why an employee is flagged, how to upload the weekly extract — answered from a curated help library, not guesswork.'
+  },
+  {
+    icon: <EyeOutlined />,
+    title: 'Reads the page with you',
+    desc: 'VERA can see the table already on your screen, so it totals, ranks and compares exactly what you are looking at — filters included.'
+  },
+  {
+    icon: <NodeIndexOutlined />,
+    title: 'Finds unmatched receivers',
+    desc: 'It reads the live records, ranks the HR-PMS employees each unlinked IIS name could be, and shows the confidence behind every candidate.'
+  },
+  {
+    icon: <SafetyCertificateOutlined />,
+    title: 'You approve every change',
+    desc: 'VERA proposes a fix and tells you which are safe; a person clicks Apply. It never edits a record on its own, and every application is logged.'
+  },
+  {
+    icon: <LockOutlined />,
+    title: 'Private by design',
+    desc: 'It never reveals credentials or server settings — to anyone — and only ever shows a user records their own access policy already permits.'
+  },
+  {
+    icon: <LoginOutlined />,
+    title: 'Help before you sign in',
+    desc: 'Locked out is exactly when help is hardest to reach, so VERA is on the sign-in page too — guiding recovery without ever looking up an account.'
+  }
 ];
 
 /* ── Workflow steps (dummy/static labels) ─────────────────────────────── */
@@ -459,6 +504,69 @@ export default function LandingPage() {
                 </Col>
               ))}
             </Row>
+          </section>
+
+          {/* ── VERA — dark full-bleed section with its own identity ──
+              Deliberately dark in both page themes: VERA is a distinct product
+              inside the system, and the tonal break is what stops it reading as
+              just another feature row. ─────────────────────────────── */}
+          <section id="vera" className="lp-vera">
+            <div className="lp-vera-bg" aria-hidden="true">
+              <div className="lp-vera-cells">
+                {/* Decorative only, fixed length, never reordered — the index
+                    is a stable key here. */}
+                {Array.from({ length: 24 }).map((_, i) => (
+                  <span className="lp-vera-cell" key={i} style={{ animationDelay: `${(i % 8) * 0.35}s` }} />
+                ))}
+              </div>
+              <span className="lp-vera-orb lp-vera-orb-1" />
+              <span className="lp-vera-orb lp-vera-orb-2" />
+            </div>
+
+            <div className="lp-vera-inner">
+              <Reveal className="lp-vera-intro">
+                <div className="lp-vera-avatar">
+                  <span className="lp-vera-ring" aria-hidden="true" />
+                  <span className="lp-vera-ring lp-vera-ring-2" aria-hidden="true" />
+                  <span className="lp-vera-core"><VeraFlameIcon size={64} anime title="VERA" /></span>
+                </div>
+
+                <Tag className="lp-kicker lp-vera-kicker">Meet VERA</Tag>
+                <Title level={2} className="lp-vera-title">
+                  Your <span className="lp-vera-gradient">AI monitoring assistant</span>
+                </Title>
+                <Paragraph className="lp-vera-lead">
+                  VERA — the Virtual Environmental Response Assistant — is built into the IIS
+                  Transaction Monitoring System to explain the figures, read the records, and
+                  catch the data problems that quietly distort regional performance.
+                </Paragraph>
+                <Paragraph className="lp-vera-desc">
+                  She works on every page: answering how a metric is derived, analysing the table
+                  in front of you, and tracing an unmatched IIS receiver name back to the right
+                  employee. She proposes the fix — a person always makes the call.
+                </Paragraph>
+
+                <Space size={10} wrap className="lp-vera-actions">
+                  <Tag className="lp-vera-chip" icon={<DashboardOutlined />}>On every page</Tag>
+                  <Tag className="lp-vera-chip" icon={<DatabaseOutlined />}>Grounded in real records</Tag>
+                  <Tag className="lp-vera-chip" icon={<SafetyCertificateOutlined />}>Human-approved changes</Tag>
+                </Space>
+              </Reveal>
+
+              <div className="lp-vera-features">
+                {VERA_FEATURES.map((f, i) => (
+                  <Reveal key={f.title} delay={0.05 + (i % 3) * 0.07}>
+                    <div className="lp-vera-feature">
+                      <span className="lp-vera-feature-ic">{f.icon}</span>
+                      <div className="lp-vera-feature-body">
+                        <h3>{f.title}</h3>
+                        <p>{f.desc}</p>
+                      </div>
+                    </div>
+                  </Reveal>
+                ))}
+              </div>
+            </div>
           </section>
 
           {/* ── Workflow — one-line animated flow ─────────────────── */}

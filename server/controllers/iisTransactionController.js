@@ -4,9 +4,11 @@ import IISPersonnel from '../models/IISPersonnel.js';
 import IISUploadBatch from '../models/IISUploadBatch.js';
 import { logActivity } from '../models/Log.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
-import { getCachedIisAnalytics, getCachedReceiverGroups, invalidateIisDataCache } from '../services/iisDataCacheService.js';
+import { getCachedIisAnalytics, getCachedReceiverGroups, getLatestUploadWindow, invalidateIisDataCache } from '../services/iisDataCacheService.js';
+import { invalidateUploadDateSeries, liveBreakdownForDate } from '../services/uploadDateSeriesService.js';
+import { CACHE_SCOPES, broadcastInvalidate, onRemoteInvalidate } from '../services/clusterBus.js';
 import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
-import { mergeMonitoringRowsWithUploadBatch, normalizePersonKey, parseIisDateTime, selectLatestUploadBatch, shouldUseLatestUploadBatch, toDateKey } from '../utils/iisTransactionAnalytics.js';
+import { mergeMonitoringRowsWithUploadBatch, normalizePersonKey, parseIisDateTime, shouldUseLatestUploadBatch, toDateKey } from '../utils/iisTransactionAnalytics.js';
 
 const MAX_IMPORT_ROWS = 15000;
 const TRANSACTION_LIST_FIELDS = [
@@ -17,7 +19,36 @@ const TRANSACTION_LIST_FIELDS = [
   'actionTaken', 'remarks', 'sheetName', 'sourceFile', 'uploadedAt', 'importedBy',
   'createdAt', 'updatedAt'
 ].join(' ');
-const parseRegex = (value) => new RegExp(String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+/**
+ * Build a case- AND accent-insensitive search regex.
+ *
+ * Two problems this fixes:
+ *
+ *   1. The term was not trimmed, so a pasted name with a trailing space
+ *      ("  Santos  ") matched nothing at all — verified: 0 hits against a
+ *      collection holding thousands.
+ *   2. Accented letters only matched themselves. Filipino names carry ñ often
+ *      (Ordoñez, Muñoz, Peña) and the raw IIS text spells them inconsistently,
+ *      so "Ordonez" and "Ordoñez" found different rows. Each base letter is now
+ *      expanded to a character class covering its accented forms, so either
+ *      spelling finds both.
+ *
+ * Still an unanchored regex, so still a collection scan — but the client now
+ * debounces, so it runs once per query rather than once per keystroke.
+ */
+const DIACRITIC_CLASSES = {
+  a: '[aàáâãäåāă]', e: '[eèéêëēĕė]', i: '[iìíîïĩīĭ]',
+  o: '[oòóôõöōŏ]', u: '[uùúûüũūŭ]', n: '[nñńň]', c: '[cçćč]', y: '[yýÿ]',
+};
+
+const parseRegex = (value) => {
+  const escaped = String(value ?? '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const expanded = escaped.replace(/[a-z]/gi, (char) => {
+    const cls = DIACRITIC_CLASSES[char.toLowerCase()];
+    return cls || char;
+  });
+  return new RegExp(expanded, 'i');
+};
 const getRowKey = (row) => String(row?.transactionKey || row?.id || '').trim();
 
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
@@ -167,16 +198,43 @@ const buildWorkbookReceiverGroups = (rows = []) => rows
   .filter((row) => row.rowCount > 0)
   .sort((left, right) => right.rowCount - left.rowCount || left.receiverName.localeCompare(right.receiverName));
 
+// The `uploadedAt` window of the newest upload wave, as a Mongo filter.
+//
+// This used to pull every document's `uploadedAt` out of Mongo on every call —
+// a full scan of the whole collection per transaction-list request, uncached,
+// to recover two timestamps. It now reads the window off the shared warm
+// snapshot, which is already maintained (and invalidated on import) by
+// iisDataCacheService.
 const getLatestUploadFilter = async () => {
-  const uploadRows = await IISTransaction.find({ uploadedAt: { $exists: true, $ne: null } })
-    .select('uploadedAt')
-    .sort({ uploadedAt: -1 })
-    .lean()
-    .maxTimeMS(20000);
-  const batch = selectLatestUploadBatch(uploadRows);
+  const batch = await getLatestUploadWindow();
   if (!batch?.endTime) return null;
   return { uploadedAt: { $gte: new Date(batch.startTime), $lte: new Date(batch.endTime) } };
 };
+
+// Does the collection still hold rows written before `transactionDate` was
+// introduced? Only an import can change the answer, so it is cached: the cheap
+// existence probe replaces a full countDocuments on every date-filtered read.
+let _legacyUndatedProbe = { value: null, at: 0 };
+const LEGACY_PROBE_TTL_MS = 30 * 60 * 1000;
+
+const hasLegacyUndatedRows = async () => {
+  if (_legacyUndatedProbe.value !== null && Date.now() - _legacyUndatedProbe.at < LEGACY_PROBE_TTL_MS) {
+    return _legacyUndatedProbe.value;
+  }
+  try {
+    const row = await IISTransaction.findOne({ transactionDate: { $exists: false } })
+      .select('_id')
+      .lean()
+      .maxTimeMS(8000);
+    _legacyUndatedProbe = { value: Boolean(row), at: Date.now() };
+  } catch {
+    // Assume the worst on a probe failure — the in-memory path is correct, just slower.
+    _legacyUndatedProbe = { value: true, at: Date.now() };
+  }
+  return _legacyUndatedProbe.value;
+};
+
+const invalidateLegacyUndatedProbe = () => { _legacyUndatedProbe = { value: null, at: 0 }; };
 
 // Persist a file-level backup/manifest of an Excel upload (metadata, upload
 // date, extracted transaction count, insert/update accounting) into MongoDB.
@@ -210,10 +268,27 @@ const recordUploadBatchManifest = async (uploadMeta, actor) => {
         parsedRows: Number(uploadMeta.parsed) || 0,
         insertedCount: Number(uploadMeta.inserted) || 0,
         updatedCount: Number(uploadMeta.updated) || 0,
+        matchedCount: Number(uploadMeta.matched) || 0,
       },
       $addToSet: { sourceFiles: sourceFile },
     },
     { upsert: true },
+  );
+};
+
+// Capture the per-section / per-division shape of one upload date.
+//
+// Must run while the upload is still the newest, because `uploadedAt` is
+// re-stamped when a transaction reappears later — once a subsequent upload lands,
+// this breakdown can never be recomputed. Best-effort: a snapshot failure must
+// never fail the import.
+const recordUploadBreakdown = async (uploadedAt) => {
+  const dateKey = toDateKey((uploadedAt ? new Date(uploadedAt) : new Date()).getTime());
+  const { sections, divisions } = await liveBreakdownForDate(dateKey);
+  if (Object.keys(sections).length === 0) return;
+  await IISUploadBatch.updateMany(
+    { uploadDateKey: dateKey },
+    { $set: { sectionCounts: sections, divisionCounts: divisions } },
   );
 };
 
@@ -359,10 +434,13 @@ export const getRawTransactions = async (req, res, next) => {
     const dateFromKey = req.query.dateFrom ? toDateKey(parseIisDateTime(req.query.dateFrom)) : '';
     const dateToKey = req.query.dateTo ? toDateKey(parseIisDateTime(req.query.dateTo)) : '';
     const hasDateRange = Boolean(dateFromKey || dateToKey);
-    const legacyRowsPending = hasDateRange
-      ? await IISTransaction.countDocuments({ ...filter, transactionDate: { $exists: false } }).catch(() => 0)
-      : 0;
-    const canUseIndexedDate = hasDateRange && legacyRowsPending === 0;
+    // Cheap global probe first: once the collection is fully backfilled (the
+    // normal state) the indexed path is always safe, and answering that with an
+    // existence check instead of a filtered countDocuments removes a full,
+    // un-indexable scan from every date-filtered request.
+    const canUseIndexedDate = hasDateRange
+      && (!(await hasLegacyUndatedRows())
+        || (await IISTransaction.countDocuments({ ...filter, transactionDate: { $exists: false } }).catch(() => 1)) === 0);
 
     let rows;
     let total;
@@ -505,6 +583,7 @@ export const importTransactions = async (req, res, next) => {
 
     let inserted = 0;
     let updated = 0;
+    let matched = 0;
 
     if (validRows.length > 0) {
       const result = await IISTransaction.bulkWrite(
@@ -522,6 +601,7 @@ export const importTransactions = async (req, res, next) => {
       );
       inserted = result.upsertedCount || 0;
       updated = result.modifiedCount || 0;
+      matched = result.matchedCount || 0;
     }
 
     const total = await IISTransaction.countDocuments();
@@ -534,6 +614,7 @@ export const importTransactions = async (req, res, next) => {
     if (isFinalChunk) {
       invalidateIisDataCache();
       invalidateGlitchCache();
+      invalidateLegacyUndatedProbe();
     }
     const uploadMeta = {
       uploadSessionId: cleanText(req.get('x-upload-session-id')),
@@ -545,6 +626,7 @@ export const importTransactions = async (req, res, next) => {
       validRows: validRows.length,
       inserted,
       updated,
+      matched,
       skipped: Math.max(0, rows.length - inserted - updated),
       collectionTotal: total,
       uploadedAt: validRows[0]?.uploadedAt || null,
@@ -558,6 +640,15 @@ export const importTransactions = async (req, res, next) => {
     // best-effort so a manifest write never blocks or fails the data import.
     await recordUploadBatchManifest(uploadMeta, req.user?.email || req.user?.name || 'system')
       .catch((err) => console.warn('[iis-upload-manifest] failed to record upload manifest:', err?.message || err));
+
+    // Snapshot the per-section / per-division shape once the whole upload has
+    // landed. This is the last moment it can be captured — the next upload
+    // re-stamps these rows and the breakdown becomes unrecoverable.
+    if (isFinalChunk) {
+      invalidateUploadDateSeries();
+      await recordUploadBreakdown(uploadMeta.uploadedAt)
+        .catch((err) => console.warn('[iis-upload-manifest] failed to snapshot upload breakdown:', err?.message || err));
+    }
     return res.status(201).json({
       parsed: rows.length,
       inserted,
@@ -646,12 +737,20 @@ const fetchGlitchCandidates = () => {
   return _glitchCandidateRequest;
 };
 
-const invalidateGlitchCache = () => {
+const invalidateGlitchCacheLocal = () => {
   _glitchCandidateCache = { rows: null, at: 0 };
+  _glitchRowsCache.clear();
   // Warm a fresh snapshot in the background so the next glitch request doesn't
   // block on the rebuild after a resolve/upload.
   fetchGlitchCandidates().catch(() => {});
 };
+
+const invalidateGlitchCache = ({ broadcast = true } = {}) => {
+  if (broadcast) broadcastInvalidate(CACHE_SCOPES.GLITCHES);
+  invalidateGlitchCacheLocal();
+};
+
+onRemoteInvalidate(CACHE_SCOPES.GLITCHES, invalidateGlitchCacheLocal);
 
 const loadGlitchCandidates = async () => {
   const fresh = _glitchCandidateCache.rows && (Date.now() - _glitchCandidateCache.at) < GLITCH_CACHE_TTL_MS;
@@ -662,6 +761,18 @@ const loadGlitchCandidates = async () => {
   }
   return fetchGlitchCandidates();
 };
+
+/**
+ * Pre-build the glitch candidate snapshot at boot.
+ *
+ * The IIS data caches were already warmed on startup, but this one was not — so
+ * the first person to open IIS Glitches after a restart waited ~4.4s for a cold
+ * candidate scan while every other page was instant. Fire-and-forget: a failure
+ * here just means the first request rebuilds it, exactly as before.
+ */
+export const warmGlitchCandidateCache = () => fetchGlitchCandidates()
+  .then((rows) => console.log(`[iis-glitches] candidate cache warmed: ${rows.length} rows`))
+  .catch((error) => console.warn('[iis-glitches] candidate warm-up skipped:', error.message));
 
 const agingDaysOf = (row, nowMs) => {
   const time = parseIisDateTime(row.dateLastActed) || parseIisDateTime(row.dateStarted);
@@ -677,12 +788,18 @@ const rowAgingDays = (row, nowMs) => {
   return agingDaysOf(row, nowMs);
 };
 
-// Resigned COS detection — relies on the HR-PMS employment fields synced onto
-// the matched personnel account (status: 'Resigned', employeeType: 'COS').
-// Kept generic (no hardcoded employee names) so it tracks the HR-PMS source.
+// Separated-COS detection — relies on the HR-PMS employment fields synced onto
+// the matched personnel account. Kept generic (no hardcoded employee names) so
+// it tracks the HR-PMS source.
+//
+// "Deactivated" counts too: the person is no longer in the HR export, so they
+// are just as gone as a resignation for the purpose of "who has left but still
+// holds open transactions?" — which is the only question this filter answers.
+const SEPARATED_STATUSES = new Set(['resigned', 'deactivated']);
+
 const isResignedCos = (account) => {
   if (!account) return false;
-  return String(account.status || '').trim().toLowerCase() === 'resigned'
+  return SEPARATED_STATUSES.has(String(account.status || '').trim().toLowerCase())
     && String(account.employeeType || '').trim().toUpperCase() === 'COS';
 };
 
@@ -725,6 +842,101 @@ const detectGlitch = (row, nowMs, agingThreshold) => {
   return null;
 };
 
+/**
+ * Group the candidate transactions into one flagged row per employee.
+ *
+ * Depends only on the candidate snapshot and the four scoping params — search,
+ * type, employee, sort and page are all applied to the result afterwards, which
+ * is why the result can be memoized across those.
+ */
+const buildGlitchRows = (candidates, { agingThreshold, minAverageDays, statuses, dateFrom, dateTo }) => {
+  const nowMs = Date.now();
+  let scoped = candidates;
+  if (statuses.length) scoped = scoped.filter((row) => statuses.includes(row.status));
+  scoped = buildDateRangeFilter(scoped, dateFrom, dateTo);
+
+  const groups = new Map();
+  scoped.forEach((row) => {
+    const key = glitchEmployeeKey(row);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        employeeName: row.receiverEmployee?.name || row.receiverName || 'Unassigned Receiver',
+        matchedAccount: row.receiverEmployee ? {
+          _id: String(row.receiverEmployee._id || ''),
+          embId: row.receiverEmployee.embId || '',
+          name: row.receiverEmployee.name || '',
+          division: row.receiverEmployee.division || '',
+          section: row.receiverEmployee.section || '',
+          // HR-PMS employment fields (used to flag resigned COS employees).
+          employeeType: row.receiverEmployee.employeeType || '',
+          status: row.receiverEmployee.status || '',
+        } : null,
+        matchStatus: row.receiverMatchStatus || (row.receiverEmployee ? 'matched' : 'unmatched'),
+        agings: [], affected: 0, oldestStale: 0, latestValid: 0,
+        types: new Set(), statuses: new Set(),
+      });
+    }
+    const group = groups.get(key);
+    const aging = rowAgingDays(row, nowMs);
+    if (aging != null) group.agings.push(aging);
+    const glitch = detectGlitch(row, nowMs, agingThreshold);
+    const time = parseIisDateTime(row.transactionDate || row.dateLastActed || row.dateStarted);
+    if (time) group.latestValid = Math.max(group.latestValid, time);
+    const isAffected = glitch != null || (aging != null && aging >= agingThreshold);
+    if (isAffected) {
+      group.affected += 1;
+      if (time) group.oldestStale = group.oldestStale ? Math.min(group.oldestStale, time) : time;
+    }
+    if (glitch) group.types.add(glitch.type);
+    if (row.status) group.statuses.add(row.status);
+  });
+
+  return [...groups.values()].map((group) => {
+    const avg = group.agings.length ? group.agings.reduce((sum, value) => sum + value, 0) / group.agings.length : 0;
+    const types = [...group.types];
+    return {
+      key: group.key,
+      employeeName: group.employeeName,
+      matchedAccount: group.matchedAccount,
+      matchStatus: group.matchStatus,
+      avgProcessingDays: Math.round(avg * 10) / 10,
+      affectedCount: group.affected,
+      oldestStaleDate: group.oldestStale ? toDateKey(group.oldestStale) : '',
+      latestValidDate: group.latestValid ? toDateKey(group.latestValid) : '',
+      glitchTypes: types.map((type) => ({ type, label: GLITCH_LABELS[type] || type })),
+      glitchReason: buildEmployeeGlitchReason(avg, group.affected, types, minAverageDays),
+      statuses: [...group.statuses],
+    };
+  }).filter((row) => row.avgProcessingDays >= minAverageDays && row.affectedCount > 0);
+};
+
+// Small LRU over the grouped result, keyed by scoping params + the identity of
+// the candidate snapshot they were derived from. Replacing the snapshot (upload,
+// resolve, receiver match) makes every entry miss, so no explicit purge is
+// needed — a stale grouping can never be served.
+const GLITCH_ROWS_CACHE_MAX = 8;
+const _glitchRowsCache = new Map();
+
+const glitchRowsFromCache = (params, candidates) => {
+  const key = JSON.stringify([
+    params.agingThreshold, params.minAverageDays,
+    [...params.statuses].sort(), params.dateFrom || '', params.dateTo || '',
+  ]);
+  const hit = _glitchRowsCache.get(key);
+  if (hit && hit.candidates === candidates) {
+    _glitchRowsCache.delete(key);
+    _glitchRowsCache.set(key, hit); // refresh recency
+    return [...hit.rows];           // copy: callers sort in place
+  }
+  const rows = buildGlitchRows(candidates, params);
+  _glitchRowsCache.set(key, { candidates, rows });
+  while (_glitchRowsCache.size > GLITCH_ROWS_CACHE_MAX) {
+    _glitchRowsCache.delete(_glitchRowsCache.keys().next().value);
+  }
+  return [...rows];
+};
+
 export const getIisGlitches = async (req, res, next) => {
   try {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
@@ -742,67 +954,20 @@ export const getIisGlitches = async (req, res, next) => {
 
     // Broad candidate set loaded once and cached (pagination/filters run in memory).
     const candidates = await loadGlitchCandidates();
-    const nowMs = Date.now();
 
-    let scoped = candidates;
-    if (statusFilter.length) scoped = scoped.filter((row) => statusFilter.includes(row.status));
-    scoped = buildDateRangeFilter(scoped, req.query.dateFrom, req.query.dateTo);
-
-    // Group candidate transactions per employee (receiver).
-    const groups = new Map();
-    scoped.forEach((row) => {
-      const key = glitchEmployeeKey(row);
-      if (!groups.has(key)) {
-        groups.set(key, {
-          key,
-          employeeName: row.receiverEmployee?.name || row.receiverName || 'Unassigned Receiver',
-          matchedAccount: row.receiverEmployee ? {
-            _id: String(row.receiverEmployee._id || ''),
-            embId: row.receiverEmployee.embId || '',
-            name: row.receiverEmployee.name || '',
-            division: row.receiverEmployee.division || '',
-            section: row.receiverEmployee.section || '',
-            // HR-PMS employment fields (used to flag resigned COS employees).
-            employeeType: row.receiverEmployee.employeeType || '',
-            status: row.receiverEmployee.status || '',
-          } : null,
-          matchStatus: row.receiverMatchStatus || (row.receiverEmployee ? 'matched' : 'unmatched'),
-          agings: [], affected: 0, oldestStale: 0, latestValid: 0,
-          types: new Set(), statuses: new Set(),
-        });
-      }
-      const group = groups.get(key);
-      const aging = rowAgingDays(row, nowMs);
-      if (aging != null) group.agings.push(aging);
-      const glitch = detectGlitch(row, nowMs, agingThreshold);
-      const time = parseIisDateTime(row.transactionDate || row.dateLastActed || row.dateStarted);
-      if (time) group.latestValid = Math.max(group.latestValid, time);
-      const isAffected = glitch != null || (aging != null && aging >= agingThreshold);
-      if (isAffected) {
-        group.affected += 1;
-        if (time) group.oldestStale = group.oldestStale ? Math.min(group.oldestStale, time) : time;
-      }
-      if (glitch) group.types.add(glitch.type);
-      if (row.status) group.statuses.add(row.status);
-    });
-
-    let rows = [...groups.values()].map((group) => {
-      const avg = group.agings.length ? group.agings.reduce((sum, value) => sum + value, 0) / group.agings.length : 0;
-      const types = [...group.types];
-      return {
-        key: group.key,
-        employeeName: group.employeeName,
-        matchedAccount: group.matchedAccount,
-        matchStatus: group.matchStatus,
-        avgProcessingDays: Math.round(avg * 10) / 10,
-        affectedCount: group.affected,
-        oldestStaleDate: group.oldestStale ? toDateKey(group.oldestStale) : '',
-        latestValidDate: group.latestValid ? toDateKey(group.latestValid) : '',
-        glitchTypes: types.map((type) => ({ type, label: GLITCH_LABELS[type] || type })),
-        glitchReason: buildEmployeeGlitchReason(avg, group.affected, types, minAverageDays),
-        statuses: [...group.statuses],
-      };
-    }).filter((row) => row.avgProcessingDays >= minAverageDays && row.affectedCount > 0);
+    // Grouping every candidate by employee is the expensive half of this
+    // endpoint, and it depends only on the candidate snapshot plus the four
+    // params below — not on page, sort, search or type. Paging through the
+    // flagged list therefore re-derived an identical result set on every click;
+    // it is memoized per parameter combination now, and drops automatically when
+    // the candidate snapshot is replaced.
+    let rows = glitchRowsFromCache({
+      agingThreshold,
+      minAverageDays,
+      statuses: statusFilter,
+      dateFrom: req.query.dateFrom,
+      dateTo: req.query.dateTo,
+    }, candidates);
 
     if (search) rows = rows.filter((row) => row.employeeName.toLowerCase().includes(search) || (row.matchedAccount?.embId || '').toLowerCase().includes(search));
     if (employeeId) rows = rows.filter((row) => row.matchedAccount?._id === employeeId);
@@ -952,10 +1117,12 @@ export const resolveIisGlitchesBulk = async (req, res, next) => {
     }
 
     // Fetch only the still-unresolved matches; each may be keyed by transactionKey or _id.
+    // Only `_id` and `status` are read below, so this stays a lean projection
+    // rather than hydrating up to 500 full Mongoose documents.
     const orFilters = ids.flatMap((id) => idFilter(id).$or);
     const transactions = await IISTransaction.find({
       $and: [{ $or: orFilters }, { glitchResolved: { $ne: true } }],
-    });
+    }).select('_id status').lean();
 
     const resolvedBy = req.user?.email || req.user?.name || 'system';
     const now = new Date();
@@ -1222,14 +1389,26 @@ const buildMonitoringFilterOptions = (rows = []) => ({
 
 const buildMonitoringStats = (rows = []) => {
   const totalPending = rows.reduce((sum, row) => sum + Number(row.latestPendingCount || 0), 0);
-  const avgRows = rows.filter((row) => Number(row.averageDaysFromLastActed || 0) > 0);
-  const avgDays = avgRows.length
-    ? avgRows.reduce((sum, row) => sum + Number(row.averageDaysFromLastActed || 0), 0) / avgRows.length
+  // Each row's average is over THAT employee's pending transactions, so rolling
+  // them up has to weight by the pending count. A plain mean of the averages let
+  // one employee holding a single 568-day transaction count as much as a
+  // colleague carrying 577 — the same defect the dashboard carried.
+  const avgRows = rows.filter((row) => Number(row.averageDaysFromLastActed || 0) > 0
+    && Number(row.latestPendingCount || 0) > 0);
+  const weight = avgRows.reduce((sum, row) => sum + Number(row.latestPendingCount || 0), 0);
+  const avgDays = weight
+    ? avgRows.reduce(
+      (sum, row) => sum + Number(row.averageDaysFromLastActed || 0) * Number(row.latestPendingCount || 0),
+      0,
+    ) / weight
     : 0;
   return {
     personnel: rows.length,
     totalPending,
     withPending: rows.filter((row) => Number(row.latestPendingCount || 0) > 0).length,
+    // Work cleared through IIS Glitches across the listed personnel, so resolved
+    // effort is visible on the monitoring summary rather than only per-employee.
+    totalResolved: rows.reduce((sum, row) => sum + Number(row.resolvedCount || 0), 0),
     avgDays: Number(avgDays.toFixed(1)),
   };
 };
@@ -1300,26 +1479,127 @@ export const getTransactionMonitoringSummary = async (req, res, next) => {
 
 const anchoredRegex = (value) => new RegExp(`^${String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
 
+/**
+ * One employee's IIS transaction profile.
+ *
+ * Three things this used to get wrong, all of which surfaced as zeroes in the
+ * profile modal:
+ *
+ *   1. It returned only `{ transactions }`. The UI reads `group.avgDays`,
+ *      `group.threadCount`, `group.typeCounts` and `group.statusCounts`, so
+ *      "Avg Days" and "Conversation Threads" always rendered 0 and the analytics
+ *      tab fell through to "No IIS transaction profile found".
+ *   2. It matched the employee on `receiverName` only. That is the RAW IIS
+ *      string, while the caller passes the matched HR-PMS name — so for anyone
+ *      whose IIS spelling differs from the roster (exactly the mismatch cases)
+ *      the lookup returned nothing.
+ *   3. It hard-scoped to the newest upload wave, so an employee last seen in an
+ *      earlier extract showed an empty profile even though the dashboard listed
+ *      them with pending work.
+ *
+ * Resolved transactions are reported separately rather than dropped: they are no
+ * longer pending, but they are work the employee cleared.
+ */
 export const getEmployeeProfile = async (req, res, next) => {
   try {
     const employeeId = cleanText(req.query.employeeId);
     const employeeName = cleanText(req.query.employeeName);
     const orFilters = [];
-    if (employeeName) orFilters.push({ receiverName: anchoredRegex(employeeName) });
+    if (employeeName) {
+      // Match the raw IIS receiver string AND the matched roster name.
+      orFilters.push({ receiverName: anchoredRegex(employeeName) });
+      orFilters.push({ 'receiverEmployee.name': anchoredRegex(employeeName) });
+    }
     if (employeeId && /^[a-f\d]{24}$/i.test(employeeId)) orFilters.push({ 'receiverEmployee._id': employeeId });
-    if (orFilters.length === 0) return res.json({ data: { transactions: [] } });
+    if (orFilters.length === 0) return res.json({ data: { transactions: [], group: null } });
 
+    const identityFilter = { $or: orFilters };
     const latestUploadFilter = await getLatestUploadFilter();
-    const query = latestUploadFilter
-      ? { $and: [{ $or: orFilters }, latestUploadFilter] }
-      : { $or: orFilters };
-    const rows = await IISTransaction.find(query)
-      .select(TRANSACTION_LIST_FIELDS)
+    const fields = `${TRANSACTION_LIST_FIELDS} glitchResolved resolvedStatus previousStatus resolvedBy resolvedAt resolutionJustification`;
+
+    const load = (filter) => IISTransaction.find(filter)
+      .select(fields)
       .sort({ dateLastActed: -1, uploadedAt: -1 })
       .limit(5000)
       .lean()
       .maxTimeMS(20000);
-    return res.json({ data: { transactions: rows.map(toPublicTransaction) } });
+
+    // Prefer the newest extract, but fall back to the employee's whole history
+    // rather than showing an empty profile.
+    let rows = latestUploadFilter ? await load({ $and: [identityFilter, latestUploadFilter] }) : [];
+    let scope = 'latest-upload';
+    if (rows.length === 0) {
+      rows = await load(identityFilter);
+      scope = latestUploadFilter ? 'all-uploads' : 'latest-upload';
+    }
+
+    const pending = rows.filter((row) => row.glitchResolved !== true);
+    const resolved = rows.filter((row) => row.glitchResolved === true);
+
+    const tally = (list, field) => list.reduce((acc, row) => {
+      const key = cleanText(row[field]) || 'Unspecified';
+      acc[key] = (acc[key] || 0) + 1;
+      return acc;
+    }, {});
+
+    // Average days over PENDING work only — a resolved transaction is no longer
+    // ageing, so including it would understate the live backlog.
+    //
+    // The dashboard's employee table derives this from the weekly monitoring
+    // window, which is a different scope from the rows loaded here; computing it
+    // independently made the profile modal disagree with the table for the same
+    // person (69d vs 96d). The analytics figure wins where it exists so the two
+    // surfaces always match, and the local computation is the fallback.
+    const agingRows = pending.filter((row) => Number.isFinite(Number(row.daysFromLastActed)));
+    const localAvgDays = agingRows.length
+      ? agingRows.reduce((sum, row) => sum + Number(row.daysFromLastActed || 0), 0) / agingRows.length
+      : 0;
+    const threadKeys = new Set(pending.map((row) => row.transactionNo || row.transactionKey).filter(Boolean));
+    const matched = rows.find((row) => row.receiverEmployee)?.receiverEmployee || null;
+
+    // Monitoring rows are keyed by the MATCHED roster name, so a lookup by the raw
+    // IIS spelling has to resolve through the matched account (or its EMB ID) —
+    // otherwise the profile silently fell back to its own average and disagreed
+    // with the table for exactly the mismatched employees.
+    const candidateNames = new Set(
+      [employeeName, matched?.name].filter(Boolean).map((value) => normalizePersonKey(value)),
+    );
+    const monitoringRow = await getCachedIisAnalytics()
+      .then((analytics) => (analytics.monitoringRows || []).find((candidate) => (
+        (matched?.embId && candidate.embId && candidate.embId === matched.embId)
+        || candidateNames.has(normalizePersonKey(candidate.employeeName))
+      )))
+      .catch(() => null);
+    const avgDays = monitoringRow?.averageDaysFromLastActed || localAvgDays;
+
+    return res.json({
+      data: {
+        employee: matched,
+        transactions: rows.map(toPublicTransaction),
+        group: {
+          key: employeeId || employeeName,
+          receiverName: matched?.name || employeeName,
+          receiverEmployee: matched,
+          scope,
+          rowCount: pending.length,
+          latestPendingCount: pending.length,
+          avgDays: Number(avgDays.toFixed(1)),
+          threadCount: threadKeys.size,
+          types: [...new Set(pending.map((row) => cleanText(row.type)).filter(Boolean))],
+          statuses: [...new Set(pending.map((row) => cleanText(row.status)).filter(Boolean))],
+          typeCounts: tally(pending, 'type'),
+          statusCounts: tally(pending, 'status'),
+          // Work cleared through IIS Glitches, credited to this employee.
+          resolvedCount: resolved.length,
+          resolvedStatusCounts: tally(resolved, 'resolvedStatus'),
+          latestResolvedAt: resolved.reduce((latest, row) => {
+            const at = row.resolvedAt ? new Date(row.resolvedAt).getTime() : 0;
+            return at > latest ? at : latest;
+          }, 0) || null,
+          totalHandledCount: pending.length + resolved.length,
+        },
+      },
+    });
   } catch (error) {
     return next(error);
   }

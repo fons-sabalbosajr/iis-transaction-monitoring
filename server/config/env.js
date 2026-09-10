@@ -53,5 +53,34 @@ export const env = {
   resetTokenMinutes:  Number(process.env.RESET_TOKEN_MINUTES || 15),
   emailHost:          process.env.EMAIL_HOST,
   emailAppPassword:   process.env.EMAIL_APP_PASSWORD,
-  emailFromName:      process.env.EMAIL_FROM_NAME || 'EMBR3 IIS Monitoring System'
+  emailFromName:      process.env.EMAIL_FROM_NAME || 'EMBR3 IIS Monitoring System',
+  supportEmail:       process.env.SUPPORT_EMAIL || process.env.EMAIL_HOST,
+
+  // ── VERA (Virtual Environmental Response Assistant) ──────────────
+  // The API keys are read here and NEVER leave the server: no route, status
+  // payload or log line may echo them. `veraProvider` picks gemini or anthropic;
+  // when neither has a usable key VERA still answers from its knowledge base.
+  vera: {
+    enabled:          String(process.env.VERA_ENABLED ?? 'true').toLowerCase() !== 'false',
+    provider:         (process.env.VERA_PROVIDER || 'gemini').toLowerCase(),
+    userDailyLimit:   Number(process.env.VERA_USER_DAILY_LIMIT || 200),
+    publicChatMax:    Number(process.env.VERA_PUBLIC_CHAT_MAX || 20),
+    maxHistoryTurns:  Number(process.env.VERA_MAX_HISTORY || 8),
+    anthropic: {
+      apiKey:      process.env.ANTHROPIC_API_KEY || '',
+      model:       process.env.ANTHROPIC_MODEL || 'claude-haiku-4-5',
+      maxTokens:   Number(process.env.ANTHROPIC_MAX_TOKENS || 1024),
+      temperature: process.env.ANTHROPIC_TEMPERATURE != null && process.env.ANTHROPIC_TEMPERATURE !== ''
+        ? Number(process.env.ANTHROPIC_TEMPERATURE) : 0.2,
+      timeoutMs:   Number(process.env.ANTHROPIC_TIMEOUT_MS || 30000),
+    },
+    gemini: {
+      apiKey:      process.env.GEMINI_API_KEY || '',
+      model:       process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      maxTokens:   Number(process.env.GEMINI_MAX_TOKENS || 1024),
+      temperature: process.env.GEMINI_TEMPERATURE != null && process.env.GEMINI_TEMPERATURE !== ''
+        ? Number(process.env.GEMINI_TEMPERATURE) : 0.2,
+      timeoutMs:   Number(process.env.GEMINI_TIMEOUT_MS || 30000),
+    },
+  },
 };

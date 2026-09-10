@@ -14,6 +14,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import bgEmb from '../assets/bgemb.webp';
 import emblogo from '../assets/emblogo.svg';
+import VeraChat from '../components/vera/VeraChat.jsx';
 import { useAuth } from '../context/useAuth.js';
 import { authApi, getApiMessage } from '../services/api.js';
 
@@ -320,6 +321,12 @@ export default function AuthPage({ mode }) {
           )}
         </motion.div>
       </div>
+
+      {/* VERA on the auth pages, where a locked-out user needs help most and every
+          other route is unreachable. The public variant sends no page snapshot and
+          the server performs no account lookup, so it cannot confirm whether an
+          address is registered. */}
+      <VeraChat variant="public" />
     </main>
   );
 }

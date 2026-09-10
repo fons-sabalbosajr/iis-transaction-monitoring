@@ -1,3 +1,4 @@
+import { normalizeSearch } from './searchText.js';
 // ExcelJS (~22MB, CJS/UMD) is lazily imported inside the functions that need it
 // so it is code-split into its own async chunk and kept out of the initial
 // dependency graph (which otherwise forces Vite/Rolldown to prebundle it at
@@ -23,7 +24,12 @@ const HEADER_ALIASES = {
 
 const normalizeHeader = (value = '') => String(value).toLowerCase().replace(/[^a-z0-9]/g, '');
 
-export const normalizeName = (value = '') => String(value).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+// Re-exported from the shared normaliser so search boxes, row grouping and
+// employee matching all agree on what two names being "the same" means.
+// Critically it now folds accents BEFORE stripping punctuation — the previous
+// version turned "Ordoñez" into "ordo ez", which both broke searching for
+// "Ordonez" and split one employee into two grouping keys.
+export const normalizeName = normalizeSearch;
 
 export const initials = (name = '') => name.split(' ').filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'U';
 

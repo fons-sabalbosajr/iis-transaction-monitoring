@@ -58,25 +58,65 @@ const readFirst = (source, keys) => {
   return undefined;
 };
 
-const statusFromRaw = (rawStatus, doc = {}, enrich = {}) => {
-  const value = String(rawStatus ?? '').trim();
+/**
+ * Resolve an employee's employment state from the HR-PMS record.
+ *
+ * The authoritative signal in this HR-PMS schema is the explicit `isResigned`
+ * boolean, backed by `resignedAt` and `resignedReason` — and it was never read.
+ * The old implementation looked for `status` / `empStatus` / `isActive`, none of
+ * which exist in the export, so `rawStatus` was always empty and everyone fell
+ * through to "Active". Six employees who had resigned (retirement, resignation,
+ * non-renewal) stayed marked Active while holding 252 unresolved transactions
+ * between them.
+ *
+ * Deliberately NOT used: `isSignatoryActive`. That governs document-signing
+ * rights, not employment — treating it as a status would retire seven people who
+ * still work here.
+ *
+ * @returns {{status: string, resignedAt: Date|null, resignedReason: string}}
+ */
+const employmentStateFromHrpms = (rawStatus, doc = {}, enrich = {}) => {
+  const resignedAt = readFirst(doc, ['resignedAt', 'resignationDate', 'separationDate'])
+    || readFirst(enrich, ['resignedAt', 'resignationDate', 'separationDate']);
+  const resignedReason = String(
+    readFirst(doc, ['resignedReason', 'resignationReason', 'separationReason']) || '',
+  ).trim();
+
+  const toDate = (value) => {
+    if (!value) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  };
+  const resigned = (parsed) => ({ status: 'Resigned', resignedAt: parsed, resignedReason });
+
+  // 1. The explicit flag wins — it is what HR maintains.
+  if (doc.isResigned === true) return resigned(toDate(resignedAt));
+  // 2. A recorded separation date is equally conclusive.
+  if (resignedAt) return resigned(toDate(resignedAt));
+
+  // 3. A contract whose effectivity has lapsed.
   const endDate = readFirst(doc, [
     'dateOfEffectivityEnd',
     'alternateDateOfEffectivityEnd',
     'effectivityEndDate',
     'employmentEndDate',
     'contractEndDate',
-    'separationDate',
-    'resignedAt',
-    'resignationDate'
   ]) || readFirst(enrich, ['dateOfEffectivityEnd', 'contractEndDate', 'employmentEndDate', 'endDate']);
+  if (endedByDate(endDate)) return { status: 'Resigned', resignedAt: toDate(endDate), resignedReason: resignedReason || 'End of contract' };
+
+  // 4. Free-text fallbacks, for exports that carry no structured flag.
   const remarks = [doc.remarks, doc.remark, doc.notes, enrich.remarks, enrich.remark, enrich.notes].filter(Boolean).join(' ');
-  if (endedByDate(endDate)) return 'Resigned';
-  if (/resign|separated|inactive|terminated|retired|end[\s_-]*contract|not[\s_-]*active|separation/i.test(String(remarks))) return 'Resigned';
-  if (!value) return 'Active';
-  if (/resign|separated|inactive|terminated|retired|end[\s_-]*contract|not[\s_-]*active/i.test(value)) return 'Resigned';
-  if (/^false$/i.test(value)) return 'Resigned';
-  return 'Active';
+  if (/resign|separated|inactive|terminated|retired|end[\s_-]*contract|not[\s_-]*active|separation/i.test(String(remarks))) {
+    return { status: 'Resigned', resignedAt: null, resignedReason: resignedReason || 'Per HR remarks' };
+  }
+  const value = String(rawStatus ?? '').trim();
+  if (value && /resign|separated|inactive|terminated|retired|end[\s_-]*contract|not[\s_-]*active/i.test(value)) {
+    return { status: 'Resigned', resignedAt: null, resignedReason: resignedReason || value };
+  }
+  if (/^false$/i.test(value)) return { status: 'Resigned', resignedAt: null, resignedReason: resignedReason || value };
+
+  // `isResigned === false`, or absent entirely (current staff).
+  return { status: 'Active', resignedAt: null, resignedReason: '' };
 };
 
 const mapHrpmsDoc = (doc, fieldMap, enrich = {}) => {
@@ -105,7 +145,7 @@ const mapHrpmsDoc = (doc, fieldMap, enrich = {}) => {
   const rawStatus = get('status', 'status', 'empStatus', 'emp_status', 'employeeStatus', 'employee_status', 'employmentStatus', 'employment_status', 'separationStatus', 'active', 'isActive');
 
   const employeeType = /cos|contract/i.test(rawType) ? 'COS' : 'Regular';
-  const status       = statusFromRaw(rawStatus, doc, enrich);
+  const { status, resignedAt, resignedReason } = employmentStateFromHrpms(rawStatus, doc, enrich);
   const normalizedRaw = normalizeRaw(doc);
 
   return {
@@ -115,6 +155,11 @@ const mapHrpmsDoc = (doc, fieldMap, enrich = {}) => {
     division:     get('division', 'division', 'divisionName', 'dept', 'department', 'departmentName', 'office.division', 'assignment.division') || 'Unassigned',
     section:      get('section',  'section',  'sectionName', 'sectionOrUnit', 'section_or_unit', 'unit', 'unitName', 'office.section', 'assignment.section') || 'Unassigned',
     status,
+    // Kept so the UI can say WHY and WHEN, rather than only that someone left.
+    resignedAt,
+    resignedReason,
+    // Present in the current HR export, so never a stale/withdrawn record.
+    hrpmsPresent: true,
     hrpmsData:    normalizedRaw,
     hrpmsSyncedAt: new Date()
   };
@@ -329,27 +374,65 @@ export const syncFromHRPMS = async (req, res, next) => {
 
     const rows = rawDocs.map((d) => mapHrpmsDoc(d, cfg.fieldMap, salaryMap.get(String(d._id)) || {})).filter((r) => r.name);
 
+    // The whole roster is loaded ONCE and matched in memory. This used to run a
+    // findOne plus a findByIdAndUpdate per employee, sequentially — roughly 600
+    // round-trips to Atlas for 291 records, and up to 4,000 at the 2,000-row cap.
+    // It is now two reads and one bulk write regardless of roster size.
+    const existing = await IISPersonnel.find({}).select('_id name hrpmsId status').lean();
+    const byHrpmsId = new Map();
+    const byName = new Map();
+    existing.forEach((doc) => {
+      if (doc.hrpmsId) byHrpmsId.set(String(doc.hrpmsId), doc);
+      byName.set(normalizeKey(doc.name), doc);
+    });
+
+    const seen = new Set();
+    const operations = [];
     let synced = 0;
-    let skipped = 0;
-    for (const row of rows) {
-      const existing = await IISPersonnel.findOne({
-        $or: [
-          row.hrpmsId ? { hrpmsId: row.hrpmsId } : null,
-          { name: row.name }
-        ].filter(Boolean)
-      });
-      if (existing) {
-        await IISPersonnel.findByIdAndUpdate(existing._id, row, { runValidators: true });
-        skipped++;
+    let updated = 0;
+
+    rows.forEach((row) => {
+      const match = (row.hrpmsId && byHrpmsId.get(String(row.hrpmsId))) || byName.get(normalizeKey(row.name));
+      if (match) {
+        seen.add(String(match._id));
+        updated += 1;
+        operations.push({ updateOne: { filter: { _id: match._id }, update: { $set: row } } });
       } else {
-        const doc = new IISPersonnel(row);
-        await doc.save();
-        synced++;
+        synced += 1;
+        // Insert through the model so the embId pre-save hook still runs; these
+        // are rare (only genuinely new staff) so the extra round-trip is cheap.
+        operations.push({ insert: row });
       }
+    });
+
+    // Anyone in our roster that this export did NOT contain. The sync previously
+    // ignored them entirely, so a withdrawn HR record left the person marked
+    // Active indefinitely. They are marked Deactivated rather than deleted —
+    // their historical transactions still reference them.
+    const missing = existing.filter((doc) => !seen.has(String(doc._id)) && doc.status !== 'Deactivated');
+    if (missing.length) {
+      operations.push({
+        updateMany: {
+          filter: { _id: { $in: missing.map((doc) => doc._id) } },
+          update: { $set: { status: 'Deactivated', hrpmsPresent: false, hrpmsMissingSince: new Date() } },
+        },
+      });
     }
 
-  invalidateIisDataCache();
-    res.json({ synced, updated: skipped, total: rows.length });
+    const bulk = operations.filter((op) => !op.insert);
+    if (bulk.length) await IISPersonnel.bulkWrite(bulk, { ordered: false });
+    for (const op of operations.filter((candidate) => candidate.insert)) {
+      await new IISPersonnel(op.insert).save();
+    }
+
+    invalidateIisDataCache();
+    res.json({
+      synced,
+      updated,
+      deactivated: missing.length,
+      resigned: rows.filter((row) => row.status === 'Resigned').length,
+      total: rows.length,
+    });
   } catch (err) {
     if (conn) await conn.close().catch(() => {});
     next(err);

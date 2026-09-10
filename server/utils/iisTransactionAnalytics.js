@@ -6,8 +6,11 @@ export const TRANSACTION_ANALYTICS_FIELDS = [
   'daysFromLastActed',
   'uploadedAt',
   // Needed so resolved glitch transactions can be excluded from active
-  // pending/aging/monitoring calculations.
+  // pending/aging calculations while still being credited to the employee that
+  // cleared them.
   'glitchResolved',
+  'resolvedStatus',
+  'resolvedAt',
 ].join(' ');
 
 const MS_PER_DAY = 86400000;
@@ -274,6 +277,13 @@ export const mergeMonitoringRowsWithUploadBatch = (previousRows = [], currentRow
       latestPendingCount: Number(latestHistoryEntry?.count ?? latestPendingCount),
       averageDaysFromLastActed: latestPendingCount ? Number(current?.averageDaysFromLastActed || 0) : 0,
       previousPendingCount: Number(previousHistoryEntry?.count ?? previous?.latestPendingCount ?? 0),
+      // Carried through the merge — this rebuilds row objects from scratch, so
+      // anything not listed here is silently dropped, which is how the resolved
+      // tally reached the IIS Monitoring page as zero.
+      resolvedCount: Number(current?.resolvedCount || 0),
+      resolvedStatuses: current?.resolvedStatuses || [],
+      latestResolvedAt: current?.latestResolvedAt || null,
+      totalHandledCount: Number(current?.totalHandledCount ?? (latestPendingCount + Number(current?.resolvedCount || 0))),
     };
   }).sort((left, right) => right.latestPendingCount - left.latestPendingCount || left.employeeName.localeCompare(right.employeeName));
 };
@@ -376,12 +386,25 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
   const scopedTransactions = latestUploadBatch.rows.length ? latestUploadBatch.rows : transactions;
   const allPreparedRows = [];
 
+  // Resolved glitches, tallied per employee. They are correctly kept OUT of
+  // pending/aging (they are no longer outstanding work) — but dropping them
+  // entirely erased the fact that the employee cleared them, and an employee
+  // whose whole backlog was resolved disappeared from the roll-up altogether.
+  // Counted here so the resolution is credited on the employee's record.
+  const resolvedByReceiver = new Map();
+
   scopedTransactions.forEach((transaction) => {
-    // Resolved glitch transactions are no longer active: exclude them from
-    // pending/aging/section/type/monitoring calculations. They remain counted in
-    // the raw upload totals (they are still uploaded records) but never show as
-    // active pending work for the employee.
-    if (transaction.glitchResolved === true) return;
+    if (transaction.glitchResolved === true) {
+      const resolvedProfile = receiverProfile(transaction, personnelIndex);
+      const entry = resolvedByReceiver.get(resolvedProfile.summaryKey)
+        || { profile: resolvedProfile, count: 0, latestResolvedAt: 0, statuses: new Set() };
+      entry.count += 1;
+      const resolvedAt = transaction.resolvedAt ? new Date(transaction.resolvedAt).getTime() : 0;
+      if (resolvedAt > entry.latestResolvedAt) entry.latestResolvedAt = resolvedAt;
+      if (transaction.resolvedStatus) entry.statuses.add(transaction.resolvedStatus);
+      resolvedByReceiver.set(resolvedProfile.summaryKey, entry);
+      return;
+    }
     const uploadTime = transaction.uploadedAt ? new Date(transaction.uploadedAt).getTime() : 0;
     const uploadDate = uploadTime ? new Date(uploadTime) : null;
     const uploadDataTime = uploadDate ? Date.UTC(uploadDate.getUTCFullYear(), uploadDate.getUTCMonth(), uploadDate.getUTCDate()) : 0;
@@ -490,6 +513,21 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
     };
   });
 
+  // An employee whose entire backlog has been resolved has no entry in
+  // `receiverMap` (every row was skipped above), so they used to vanish from the
+  // roll-up entirely — their cleared work invisible. Seed a zero-pending row for
+  // them so the resolution still shows up against their name.
+  resolvedByReceiver.forEach((entry, key) => {
+    if (receiverMap.has(key)) return;
+    receiverMap.set(key, {
+      ...entry.profile,
+      count: 0,
+      daysTotal: 0,
+      latestDataTime: 0,
+      weeklyCounts: new Map(),
+    });
+  });
+
   const monitoringRows = [...receiverMap.values()]
     .map((receiver) => {
       const pendingHistory = includedWeeklyWindows.map((window) => ({
@@ -497,6 +535,7 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
         label: window.label,
         count: receiver.weeklyCounts.get(window.key) || 0,
       }));
+      const resolved = resolvedByReceiver.get(receiver.summaryKey) || null;
       return {
         summaryKey: receiver.summaryKey,
         embId: receiver.embId,
@@ -512,6 +551,14 @@ export const buildIisTransactionAnalytics = (transactions = [], personnel = []) 
         latestPendingCount: receiver.count,
         averageDaysFromLastActed: receiver.count ? receiver.daysTotal / receiver.count : 0,
         previousPendingCount: previousWindow ? receiver.weeklyCounts.get(previousWindow.key) || 0 : 0,
+        // Work this employee cleared through IIS Glitches. Deliberately NOT part
+        // of `latestPendingCount` — it is no longer pending — but reported so the
+        // record shows what was acted upon rather than silently losing it.
+        resolvedCount: resolved?.count || 0,
+        resolvedStatuses: resolved ? [...resolved.statuses] : [],
+        latestResolvedAt: resolved?.latestResolvedAt ? new Date(resolved.latestResolvedAt).toISOString() : null,
+        // Everything attributable to the employee in this extract.
+        totalHandledCount: receiver.count + (resolved?.count || 0),
       };
     })
     .sort((left, right) => right.latestPendingCount - left.latestPendingCount || left.employeeName.localeCompare(right.employeeName));

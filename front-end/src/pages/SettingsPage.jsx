@@ -7,6 +7,7 @@ import {
   DeleteOutlined,
   MoonOutlined,
   ReloadOutlined,
+  RobotOutlined,
   SaveOutlined,
   SearchOutlined,
   SettingOutlined,
@@ -17,6 +18,7 @@ import { Alert, Badge, Button, Card, Collapse, Empty, Flex, List, Popconfirm, Se
 import { motion } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import Swal from 'sweetalert2';
+import VeraSettings from '../components/vera/VeraSettings.jsx';
 import { useAuth } from '../context/useAuth.js';
 import { useTheme } from '../context/ThemeContext.jsx';
 import { authApi, adminApi, getApiMessage } from '../services/api.js';
@@ -89,6 +91,10 @@ export default function SettingsPage() {
   const hasChanges = draftMode !== mode || JSON.stringify(draftPalette) !== JSON.stringify(palette);
   const hasDashboardChanges = JSON.stringify(draftDashboard) !== JSON.stringify(savedDashboard);
   const canEditSettings = canEdit(user, 'page_settings');
+  // VERA's configuration decides what the assistant may read and change for every
+  // user, and which vendor their questions are sent to — so the tab is only shown
+  // to the roles the server will accept a change from.
+  const canConfigureVera = user?.role === 'admin' || user?.role === 'developer';
 
   const handleSave = async () => {
     try {
@@ -357,6 +363,15 @@ export default function SettingsPage() {
         </motion.div>
       )
     },
+    canConfigureVera && {
+      key: 'vera',
+      label: <><RobotOutlined /> VERA Assistant</>,
+      children: (
+        <motion.div {...fadeIn}>
+          <VeraSettings canEditSettings={canEditSettings} />
+        </motion.div>
+      )
+    },
     {
       key: 'data-management',
       label: <><DatabaseOutlined /> Data Management</>,
@@ -462,7 +477,7 @@ export default function SettingsPage() {
       )}
 
       <Card size="small" className="settings-tabs-card" styles={{ body: { padding: 12 } }}>
-        <Tabs items={tabItems} type="card" size="small" tabBarGutter={4} />
+        <Tabs items={tabItems.filter(Boolean)} type="card" size="small" tabBarGutter={4} />
       </Card>
     </motion.div>
   );

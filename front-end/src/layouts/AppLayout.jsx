@@ -2,6 +2,7 @@ import {
   ApartmentOutlined,
   BarChartOutlined,
   BellOutlined,
+  CheckCircleOutlined,
   CloudServerOutlined,
   CodeOutlined,
   DashboardOutlined,
@@ -27,18 +28,20 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import BrandLogo from '../components/BrandLogo.jsx';
 import ProfileModal from '../components/ProfileModal.jsx';
 import TransactionUploadModal from '../components/TransactionUploadModal.jsx';
+import VeraChat from '../components/vera/VeraChat.jsx';
 import { useAuth } from '../context/useAuth.js';
 import { useTheme } from '../context/ThemeContext.jsx';
 import { adminApi, dashboardApi, personnelApi, transactionApi } from '../services/api.js';
 import { addAppNotification, listAppNotifications, markAllNotificationsRead } from '../utils/appNotifications.js';
 import { canEdit, hasAccess } from '../utils/accessPolicy.js';
 import { secureStorage } from '../utils/secureStorage.js';
+import { buildMatcher, normalizeSearch as normalizeSearchName, searchHaystack } from '../utils/searchText.js';
+import { useDebouncedValue } from '../utils/useDebouncedValue.js';
 
 const { Header, Sider, Content, Footer } = Layout;
 const { useBreakpoint } = Grid;
 const { Text } = Typography;
 const APP_LOG_LAST_SEEN_KEY = 'embr3.appLogs.lastSeenAt';
-const normalizeSearchName = (value = '') => String(value).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 let _headerEmployeeRows = null;
 let _headerEmployeeRequest = null;
 const _employeeTransactionCache = new Map();
@@ -84,6 +87,9 @@ export default function AppLayout() {
   const [employeeProfileOpen, setEmployeeProfileOpen] = useState(false);
   const [employeeProfile, setEmployeeProfile] = useState(null);
   const [employeeSearch, setEmployeeSearch] = useState('');
+  // Filtering the whole roster on every keystroke made the header search feel
+  // sticky once the personnel list grew.
+  const debouncedEmployeeSearch = useDebouncedValue(employeeSearch, 200);
   const [employeeRows, setEmployeeRows] = useState([]);
   const [employeeSearchLoading, setEmployeeSearchLoading] = useState(false);
   const [employeeProfileLoading, setEmployeeProfileLoading] = useState(false);
@@ -296,18 +302,17 @@ export default function AppLayout() {
   }, [selectedKey]);
 
   const employeeSearchOptions = useMemo(() => {
-    const query = normalizeSearchName(employeeSearch);
-    if (query.length < 2) return [];
+    if (normalizeSearchName(debouncedEmployeeSearch).length < 2) return [];
+    // One matcher built per query rather than re-normalising the term for every
+    // row, and token-based so "santos larizze" finds "Larizze Anne A. Santos".
+    const matches = buildMatcher(debouncedEmployeeSearch);
     return employeeRows
-      .filter((employee) => {
-        if (!query) return true;
-        return normalizeSearchName([
-          employee.name,
-          employee.embId,
-          employee.division,
-          employee.section,
-        ].filter(Boolean).join(' ')).includes(query);
-      })
+      .filter((employee) => matches(searchHaystack(
+        employee.name,
+        employee.embId,
+        employee.division,
+        employee.section,
+      )))
       .slice(0, 10)
       .map((employee) => ({
         value: String(employee._id),
@@ -319,7 +324,7 @@ export default function AppLayout() {
         ),
         employee,
       }));
-  }, [employeeRows, employeeSearch]);
+  }, [employeeRows, debouncedEmployeeSearch]);
 
   const openEmployeeProfile = async (employee) => {
     if (!employee) return;
@@ -682,13 +687,16 @@ export default function AppLayout() {
 
       <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
       <TransactionUploadModal open={uploadOpen} onClose={() => setUploadOpen(false)} />
+      {/* Hidden while the dashboard setup job holds the UI — the assistant would
+          be reading a page that is mid-rebuild. */}
+      {!dashboardSetupActive && <VeraChat variant="app" />}
       <Modal
         title={null}
         open={employeeProfileOpen}
         onCancel={() => setEmployeeProfileOpen(false)}
         footer={<Button onClick={() => setEmployeeProfileOpen(false)}>Close</Button>}
         width={1300}
-        className="employee-iis-profile-modal"
+        className="employee-iis-profile-modal modal-content-scrolls"
         destroyOnHidden
       >
         {employeeProfile ? (
@@ -736,8 +744,22 @@ export default function AppLayout() {
                           </Card>
                         </Col>
                         <Col xs={24} sm={8}>
+                          {/* Work this employee cleared through IIS Glitches.
+                              Resolved transactions are no longer pending, so they
+                              are reported separately rather than folded into the
+                              pending count — previously they vanished entirely. */}
                           <Card size="small" className="employee-profile-metric">
-                            <Statistic title="Conversation Threads" value={employeeProfile.group?.threadCount || 0} prefix={<BarChartOutlined />} />
+                            <Statistic
+                              title="Resolved"
+                              value={employeeProfile.group?.resolvedCount || 0}
+                              suffix={
+                                employeeProfile.group?.totalHandledCount
+                                  ? <Tag>{employeeProfile.group.totalHandledCount} handled</Tag>
+                                  : null
+                              }
+                              prefix={<CheckCircleOutlined />}
+                              valueStyle={{ color: employeeProfile.group?.resolvedCount ? '#16a34a' : undefined }}
+                            />
                           </Card>
                         </Col>
                       </Row>

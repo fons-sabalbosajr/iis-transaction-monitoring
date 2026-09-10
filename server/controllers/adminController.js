@@ -4,7 +4,7 @@ import { User } from '../models/User.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import IISTransaction from '../models/IISTransaction.js';
 import SystemConfig from '../models/SystemConfig.js';
-import { sendAccountApprovedEmail } from '../services/emailService.js';
+import { sendAccountApprovedEmail, sendAccountRejectedEmail } from '../services/emailService.js';
 import { getIisLinkStatus } from '../services/iisLinkService.js';
 import { probeIisTransactionListingBrowser } from '../services/iisPlaywrightService.js';
 
@@ -75,9 +75,19 @@ export const updateUser = async (req, res, next) => {
       return res.status(400).json({ message: 'No valid fields to update.' });
     }
 
+    const previous = await User.findById(id).select('approvalStatus').lean();
     const user = await User.findByIdAndUpdate(id, updates, { new: true, runValidators: true });
     if (!user) {
       return res.status(404).json({ message: 'User not found.' });
+    }
+
+    // Rejection was previously silent — the requester waited indefinitely for an
+    // email that was never written.
+    if (updates.approvalStatus === 'rejected' && previous?.approvalStatus !== 'rejected') {
+      sendAccountRejectedEmail({ to: user.email, name: user.name, reason: req.body.reason || '' });
+    }
+    if (updates.approvalStatus === 'approved' && previous?.approvalStatus !== 'approved') {
+      sendAccountApprovedEmail({ to: user.email, name: user.name, approvedBy: req.user.email });
     }
 
     Log.create({
@@ -127,9 +137,7 @@ export const approveUser = async (req, res, next) => {
       ip: req.ip
     }).catch(() => {});
 
-    sendAccountApprovedEmail({ to: user.email, name: user.name }).catch((err) => {
-      console.error('Approval notification email failed:', err.message);
-    });
+    sendAccountApprovedEmail({ to: user.email, name: user.name, approvedBy: req.user.email });
 
     return res.json({ user, message: 'User approved and notified.' });
   } catch (error) {

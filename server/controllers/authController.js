@@ -3,7 +3,13 @@ import { randomUUID } from 'crypto';
 import { env } from '../config/env.js';
 import { logActivity } from '../models/Log.js';
 import { User } from '../models/User.js';
-import { sendApprovalRequestEmail, sendPasswordResetEmail, sendVerificationEmail, sendWelcomeEmail } from '../services/emailService.js';
+import {
+  sendApprovalRequestEmail,
+  sendPasswordChangedEmail,
+  sendPasswordResetEmail,
+  sendVerificationEmail,
+  sendWelcomeEmail
+} from '../services/emailService.js';
 import { createAuthToken, createVerificationCode, hashVerificationCode } from '../utils/tokenUtils.js';
 
 const cookieOptions = {
@@ -67,9 +73,7 @@ export const register = async (req, res, next) => {
       }
       if (!existingUser.emailVerified) {
         const code = await issueVerificationCode(existingUser);
-        sendVerificationEmail({ to: existingUser.email, name: existingUser.name, code }).catch((err) => {
-          console.error('Verification email failed:', err.message);
-        });
+        sendVerificationEmail({ to: existingUser.email, name: existingUser.name, code });
         return res.status(200).json({ requiresVerification: true, email });
       }
       return res.status(409).json({ message: 'An account with this email already exists.' });
@@ -84,10 +88,18 @@ export const register = async (req, res, next) => {
       approvalStatus: 'pending'
     });
 
+    // Notify every approver; fall back to the system mailbox so a request is
+    // never lost when no admin/developer account exists yet (first-run setup).
     const approvers = await User.find({ role: { $in: ['admin', 'developer'] }, approvalStatus: { $ne: 'rejected' } }).distinct('email');
     const recipients = approvers.length > 0 ? approvers : [env.emailHost];
-    sendApprovalRequestEmail({ to: recipients, name: user.name, email: user.email }).catch((err) => {
-      console.error('Approval request email failed:', err.message);
+    sendApprovalRequestEmail({ to: recipients, name: user.name, email: user.email });
+
+    logActivity({
+      action: 'auth.register.pending',
+      actor: user.email,
+      details: `New account request from ${user.name} awaiting approval.`,
+      ip: req.ip,
+      meta: { notified: recipients.length }
     });
 
     return res.status(201).json({ pendingApproval: true, email });
@@ -114,14 +126,36 @@ export const verifyEmail = async (req, res, next) => {
     user.emailVerified = true;
     user.emailVerificationCode = undefined;
     user.emailVerificationExpires = undefined;
+
+    // Proving control of the mailbox is NOT the same as being allowed in.
+    // Without this gate a pending account could request a verification code,
+    // enter it here, and receive a session cookie — walking straight past the
+    // developer-approval check that `login` enforces.
+    const approvalStatus = user.approvalStatus || 'approved';
+    if (approvalStatus !== 'approved') {
+      await user.save();
+      logActivity({
+        level: 'warn',
+        action: 'auth.verify.blocked_unapproved',
+        actor: user.email,
+        details: `Email verified but account is ${approvalStatus}; no session issued.`,
+        ip: req.ip
+      });
+      return res.status(403).json({
+        message: approvalStatus === 'pending'
+          ? 'Your email is verified. Your account is still waiting for developer approval.'
+          : 'This account request was not approved.',
+        pendingApproval: approvalStatus === 'pending',
+        email
+      });
+    }
+
     user.lastLoginAt = new Date();
     await user.save();
 
     setSessionCookie(res, user);
 
-    sendWelcomeEmail({ to: user.email, name: user.name }).catch((err) => {
-      console.error('Welcome email failed:', err.message);
-    });
+    sendWelcomeEmail({ to: user.email, name: user.name });
 
     return res.json({ user: publicUser(user) });
   } catch (error) {
@@ -132,14 +166,14 @@ export const verifyEmail = async (req, res, next) => {
 export const resendVerification = async (req, res, next) => {
   try {
     const email = req.body.email.trim().toLowerCase();
-    const user = await User.findOne({ email, emailVerified: false })
+    // Approved accounts only. Issuing codes to pending/rejected requests gave an
+    // unapproved user a working credential for the verification endpoint.
+    const user = await User.findOne({ email, emailVerified: false, approvalStatus: 'approved' })
       .select('+emailVerificationCode +emailVerificationExpires');
 
     if (user) {
       const code = await issueVerificationCode(user);
-      sendVerificationEmail({ to: user.email, name: user.name, code }).catch((err) => {
-        console.error('Verification email failed:', err.message);
-      });
+      sendVerificationEmail({ to: user.email, name: user.name, code });
     }
 
     return res.json({ message: 'If the account exists and is unverified, a new code has been sent.' });
@@ -275,7 +309,10 @@ export const forgotPassword = async (req, res, next) => {
       user.resetPasswordExpiresAt = new Date(Date.now() + env.resetTokenMinutes * 60 * 1000);
       await user.save();
 
-      await sendPasswordResetEmail({ to: user.email, name: user.name, code });
+      // Not awaited: a Gmail hiccup used to surface as HTTP 500 on a request the
+      // user made correctly, and the extra round-trip made the "does this email
+      // exist?" timing difference measurable.
+      sendPasswordResetEmail({ to: user.email, name: user.name, code });
     }
 
     return res.json({ message: 'If the email exists, a password recovery code has been sent.' });
@@ -302,6 +339,17 @@ export const resetPassword = async (req, res, next) => {
     user.resetPasswordTokenHash = undefined;
     user.resetPasswordExpiresAt = undefined;
     await user.save();
+
+    // Tell the owner their password moved. Without this, an attacker who reaches
+    // the mailbox can take the account over silently.
+    sendPasswordChangedEmail({ to: user.email, name: user.name, ip: req.ip });
+    logActivity({
+      level: 'warn',
+      action: 'auth.password.reset',
+      actor: user.email,
+      details: 'Password reset completed with a valid recovery code.',
+      ip: req.ip
+    });
 
     return res.json({ message: 'Password has been reset successfully.' });
   } catch (error) {

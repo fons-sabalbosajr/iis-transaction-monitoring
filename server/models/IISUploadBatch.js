@@ -38,7 +38,22 @@ const iisUploadBatchSchema = new mongoose.Schema(
     parsedRows: { type: Number, default: 0 }, // rows actually received across chunks
     insertedCount: { type: Number, default: 0 },
     updatedCount: { type: Number, default: 0 },
+    // matchedCount from the bulk upsert. `updatedCount` is modifiedCount, which
+    // excludes a row re-uploaded with identical values — so inserted+updated can
+    // undercount the transactions an upload actually covered. Recorded so the
+    // per-upload-date total can be exact going forward.
+    matchedCount: { type: Number, default: 0 },
     chunkCount: { type: Number, default: 0 },
+
+    // Per-upload breakdown, captured when the final chunk lands.
+    //
+    // This is the ONLY way a historical breakdown survives: `uploadedAt` on the
+    // rows is re-stamped when a transaction reappears in a later upload, so the
+    // collection cannot be re-queried for a past upload date. Uploads made before
+    // this was added have no snapshot, and their breakdown is genuinely
+    // unrecoverable rather than merely missing.
+    sectionCounts: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    divisionCounts: { type: mongoose.Schema.Types.Mixed, default: undefined },
 
     importedBy: { type: String, default: 'system' },
     firstUploadedAt: { type: Date },

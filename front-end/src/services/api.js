@@ -1,6 +1,17 @@
 import axios from 'axios';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+// Where the API lives. Production always sets VITE_API_URL to the real domain
+// (see DEPLOYMENT_HOSTINGER_KVM2.md). In development it is normally unset, and
+// the API host is derived from whatever address the page was loaded from — open
+// the app on localhost and it calls localhost, open it on the machine's LAN
+// address and it calls that. Pinning a LAN IP in .env is what previously broke
+// the whole app whenever DHCP moved the machine.
+const inferApiUrl = () => {
+  if (typeof window === 'undefined') return 'http://localhost:5000/api';
+  return `${window.location.protocol}//${window.location.hostname}:5000/api`;
+};
+
+const API_URL = import.meta.env.VITE_API_URL || inferApiUrl();
 
 export const api = axios.create({
   baseURL: API_URL,
@@ -104,6 +115,25 @@ export const transactionApi = {
   saveSourceConfig:        (mode)   => api.put('/iis-transactions/source-config', { mode }),
   importRows:              (rows, config = {}) => api.post('/iis-transactions/import', { rows }, config),
   clear:                   ()       => api.delete('/iis-transactions')
+};
+
+export const veraApi = {
+  // Authenticated: the server reads the role from the session cookie, so the
+  // client never states which knowledge base or scope it wants.
+  status:        ()        => api.get('/vera/status'),
+  chat:          (payload) => api.post('/vera/chat', payload),
+  // Tokenless, for the auth pages. No account data is reachable from these.
+  publicStatus:  ()        => api.get('/vera/public-status'),
+  publicChat:    (payload) => api.post('/vera/public-chat', payload),
+  // Admin / developer diagnostics and configuration.
+  insights:      (q)       => api.get('/vera/insights', { params: q ? { q } : undefined }),
+  testConnection: ()       => api.post('/vera/test-connection'),
+  getSettings:   ()        => api.get('/vera/settings'),
+  saveSettings:  (payload) => api.put('/vera/settings', payload),
+  // Actions VERA proposes. `applyReceiverMatch` is the only write, and it runs
+  // only when a person clicks Apply — never from the assistant's own output.
+  unmatchedReceivers: (params) => api.get('/vera/actions/unmatched-receivers', { params }),
+  applyReceiverMatch: (payload) => api.post('/vera/actions/receiver-match', payload),
 };
 
 export const monitoringApi = {

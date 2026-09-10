@@ -380,7 +380,9 @@ function ReceiverThreadModal({ group, open, onClose }) {
           rowKey={(record) => record.id || record.transactionKey}
           dataSource={filteredRecords}
           columns={recordColumns}
-          scroll={{ x: 960, y: 360 }}
+          // Fills the modal instead of a fixed 360px, which left dead space on a
+          // tall screen and cramped the list on a short one.
+          scroll={{ x: 960, y: 'calc(100vh - 430px)' }}
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={debouncedSearch || modalType.length || modalStatus.length ? 'No messages match the current filters' : 'No messages for this receiver'} /> }}
           pagination={{
             current: recordsPage,
@@ -396,6 +398,10 @@ function ReceiverThreadModal({ group, open, onClose }) {
     }
   ];
 
+  // `modal-content-scrolls` hands scrolling to the table inside. The body used to
+  // scroll as well, so this modal showed two nested vertical scrollbars for one
+  // list of messages — and dragging the outer one moved the header away from the
+  // rows it labelled.
   return (
     <Modal
       title={null}
@@ -405,8 +411,8 @@ function ReceiverThreadModal({ group, open, onClose }) {
       width="min(1500px, 96vw)"
       style={{ top: 18 }}
       destroyOnHidden
-      className="transaction-thread-modal"
-      styles={{ body: { display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 130px)', overflowX: 'hidden', overflowY: 'auto', padding: '16px 24px' } }}
+      className="transaction-thread-modal modal-content-scrolls"
+      styles={{ body: { padding: '16px 24px' } }}
     >
       <Flex vertical gap={12} style={{ width: '100%', flex: 1, minHeight: 0 }}>
         {/* Analytics-style header: receiver identity + match status */}

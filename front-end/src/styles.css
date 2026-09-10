@@ -638,7 +638,7 @@ body.theme-dark .auth-card p {
 }
 
 .employee-conversation-modal .ant-modal-body {
-  max-height: min(72vh, 760px);
+  /* Height is handled by the shared flex rule; only the scroll axis is local. */
   overflow-y: auto;
 }
 
@@ -3119,7 +3119,6 @@ body.theme-dark .trend-in-risk-heading {
 .dashboard-detail-modal .ant-modal-body {
   padding: 0 0 14px;
   overflow-y: auto;
-  max-height: 88vh;
   scrollbar-width: thin;
   scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
 }
@@ -3644,7 +3643,6 @@ body.theme-dark .section-marquee-item strong {
   }
 
   .ant-modal-root .ant-modal-body {
-    max-height: calc(100vh - 132px);
     padding: 14px;
   }
 
@@ -3946,7 +3944,6 @@ body.theme-dark .pending-personnel-toolbar {
 }
 
 .pending-personnel-modal .ant-modal-body {
-  max-height: calc(100vh - 160px);
   overflow-y: auto;
   padding: 16px 20px 4px;
   scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
@@ -4084,16 +4081,48 @@ body.theme-dark .public-dashboard-clock {
   z-index: 1200;
 }
 
+/* ── Modal sizing and scrolling ───────────────────────────────────────
+   One system for every modal, replacing four competing guesses at how much
+   room the header and footer take (calc(100vh - 150px), 88vh, 72vh,
+   calc(100vh - 160px)).
+
+   Those magic offsets were wrong in both directions. Too large — 88vh of body
+   PLUS a header and footer exceeds the viewport, so the footer buttons could
+   sit off-screen with no way to reach them. Too small — a modal with no footer
+   reserved 150px for one and showed a scrollbar on content that would have fit.
+
+   Flexbox measures it instead of guessing: the content box is capped to the
+   viewport, header and footer take their natural height, and the body gets
+   whatever is left. `min-height: 0` is the part that makes it work — without it
+   a flex child refuses to shrink below its content and scrolls the page. */
 .ant-modal-root .ant-modal-content {
-  max-height: calc(100vh - 24px);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
   overflow: hidden;
 }
 
+.ant-modal-root .ant-modal-header,
+.ant-modal-root .ant-modal-footer {
+  flex: 0 0 auto;
+}
+
 .ant-modal-root .ant-modal-body {
-  max-height: calc(100vh - 150px);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain; /* don't scroll the page behind the modal */
   scrollbar-color: rgba(15, 23, 42, 0.22) transparent;
   scrollbar-width: thin;
+}
+
+/* Opt-out for modals whose CONTENT owns its scrolling — a table with its own
+   scroll viewport, say. Without this the modal body scrolls too and the user
+   gets two nested vertical scrollbars for one list. */
+.ant-modal-root .modal-content-scrolls .ant-modal-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .ant-modal-root .ant-modal-body::-webkit-scrollbar,
@@ -4155,7 +4184,8 @@ body.theme-dark .ant-table-thead > tr > th {
   }
 
   .ant-modal-root .ant-modal-body {
-    max-height: calc(100vh - 132px);
+    /* Height comes from the shared flex rule — on mobile the footer wraps to two
+       rows, which a fixed allowance could not account for. */
     padding: 14px;
   }
 

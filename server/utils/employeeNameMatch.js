@@ -39,21 +39,31 @@ export const buildEmployeeIndex = (employees = []) => employees.map((employee) =
   coreTokens: nameTokens(employee.name),
 }));
 
-// Returns { employee, confidence (0-1), strategy, ambiguous }.
-export const matchEmployee = (name, employeeIndex) => {
+/**
+ * Score every employee against a name and return the best candidates first.
+ *
+ * Extracted from `matchEmployee` so VERA can show an operator the runners-up it
+ * is choosing between. Both callers MUST stay on this one implementation: a
+ * second scorer would let VERA propose a link the system itself would not have
+ * made, which is exactly the kind of quiet divergence that erodes trust in a
+ * suggestion.
+ *
+ * @returns {Array<{employee, confidence: number, strategy: string}>} sorted desc.
+ */
+export const rankEmployeeCandidates = (name, employeeIndex, limit = 5) => {
   const canonical = canonicalNameForm(name);
   const normalized = normalizeName(canonical);
-  if (!normalized) return { employee: null, confidence: 0, strategy: 'none', ambiguous: false };
+  if (!normalized) return [];
 
   const exact = employeeIndex.find((entry) => entry.normalized === normalized);
-  if (exact) return { employee: exact.employee, confidence: 1, strategy: 'exact', ambiguous: false };
+  if (exact) return [{ employee: exact.employee, confidence: 1, strategy: 'exact' }];
 
   const queryTokens = nameTokens(canonical);
-  if (queryTokens.length === 0) return { employee: null, confidence: 0, strategy: 'none', ambiguous: false };
+  if (queryTokens.length === 0) return [];
   const queryFirst = queryTokens[0];
   const queryLast = queryTokens[queryTokens.length - 1];
 
-  const scored = employeeIndex
+  return employeeIndex
     .map((entry) => {
       const entryTokens = entry.coreTokens;
       if (!entryTokens.length) return { employee: entry.employee, confidence: 0, strategy: 'none' };
@@ -70,9 +80,16 @@ export const matchEmployee = (name, employeeIndex) => {
       }
       return { employee: entry.employee, confidence, strategy };
     })
-    .sort((left, right) => right.confidence - left.confidence);
+    .sort((left, right) => right.confidence - left.confidence)
+    .slice(0, Math.max(1, limit));
+};
 
-  const best = scored[0] || { employee: null, confidence: 0, strategy: 'none' };
+// Returns { employee, confidence (0-1), strategy, ambiguous }.
+export const matchEmployee = (name, employeeIndex) => {
+  const scored = rankEmployeeCandidates(name, employeeIndex, 2);
+  if (scored.length === 0) return { employee: null, confidence: 0, strategy: 'none', ambiguous: false };
+
+  const best = scored[0];
   const runnerUp = scored[1];
   const ambiguous = Boolean(
     runnerUp

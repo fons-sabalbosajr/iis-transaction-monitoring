@@ -14,6 +14,7 @@ import iisPersonnelRoutes from './routes/iisPersonnelRoutes.js';
 import iisMonitoringSummaryRoutes from './routes/iisMonitoringSummaryRoutes.js';
 import iisTransactionRoutes from './routes/iisTransactionRoutes.js';
 import iisTransactionRecordRoutes from './routes/iisTransactionRecordRoutes.js';
+import veraRoutes from './routes/veraRoutes.js';
 
 const app = express();
 
@@ -31,7 +32,7 @@ app.use(hpp());
 // uncompressed, where the header overhead would outweigh the saving.
 app.use(compression({
   threshold: 1024,
-  // Honour a client opting out, which keeps curl/debugging output readable.
+  // Honour a client opting out, which keeps `curl`/debugging output readable.
   filter: (req, res) => (req.headers['x-no-compression'] ? false : compression.filter(req, res)),
 }));
 // CORS must be registered before the API routes. The origin callback allows
@@ -77,6 +78,7 @@ app.use('/api/iis-personnel', iisPersonnelRoutes);
 app.use('/api/iis-monitoring', iisMonitoringSummaryRoutes);
 app.use('/api/iis-transactions', iisTransactionRoutes);
 app.use('/api/admin/iis-records', iisTransactionRecordRoutes);
+app.use('/api/vera', veraRoutes);
 app.use(notFound);
 app.use(errorHandler);
 

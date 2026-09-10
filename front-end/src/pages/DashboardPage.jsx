@@ -453,6 +453,23 @@ function ChangeTag({ current, previous }) {
   );
 }
 
+/**
+ * Roll per-employee averages up to a group average.
+ *
+ * Each employee's `averageDays` is an average over THEIR pending transactions,
+ * so combining them has to weight by that count. A plain mean of the averages
+ * lets one employee holding a single 568-day transaction count for as much as a
+ * colleague carrying 577 — which reported EIAS at 194 days when the real figure
+ * across its transactions is 61.5, and understated Legal at 34.6 against a true
+ * 44.2. The weight (`averageWeight`, the pending count) was already computed for
+ * exactly this and was only ever used as a filter.
+ *
+ * @param {number} weightedTotal Σ(averageDays × pending)
+ * @param {number} weight        Σ(pending)
+ */
+const weightedAverageDays = (weightedTotal, weight) =>
+  weight > 0 ? weightedTotal / weight : 0;
+
 const buildSectionSummary = (rows = []) => {
   const sectionMap = new Map();
   rows.forEach((row) => {
@@ -464,18 +481,21 @@ const buildSectionSummary = (rows = []) => {
         current: 0,
         previous: 0,
         people: 0,
-        totalDays: 0,
+        weightedDays: 0,
+        weight: 0,
       });
     const item = sectionMap.get(section);
-    item.current += toNumber(row.current ?? row.count);
+    const pending = toNumber(row.current ?? row.count);
+    item.current += pending;
     item.previous += toNumber(row.previous);
     item.people += 1;
-    item.totalDays += toNumber(row.averageDays);
+    item.weightedDays += toNumber(row.averageDays) * pending;
+    item.weight += pending;
   });
   return [...sectionMap.values()]
     .map((item) => ({
       ...item,
-      averageDays: item.people ? item.totalDays / item.people : 0,
+      averageDays: weightedAverageDays(item.weightedDays, item.weight),
     }))
     .sort((left, right) => right.current - left.current);
 };
@@ -2232,7 +2252,10 @@ export default function DashboardPage({ publicMode = false }) {
     const monthlyTrendSections = unitTrend.flatMap((point) =>
       Object.keys(point.sections || {}),
     );
-    // Normalize transactionSections (full names → acronyms) and merge duplicates
+    // Normalize transactionSections (full names → acronyms) and merge duplicates.
+    // These now arrive on the same per-upload-date basis as the headline total, and
+    // carry the previous upload's count where one was recorded, so the per-section
+    // delta is preserved through the merge instead of being dropped.
     const sectionTotals = new Map();
     (transactionSummary.transactionSections || []).forEach((row) => {
       const key = normalizeSection(row.section);
@@ -2241,10 +2264,26 @@ export default function DashboardPage({ publicMode = false }) {
       } else {
         const entry = sectionTotals.get(key);
         entry.count = (entry.count || 0) + (row.count || 0);
+        entry.previous = (entry.previous || 0) + (row.previous || 0);
+        entry.difference = (entry.difference || 0) + (row.difference || 0);
         if ((row.latest || 0) > (entry.latest || 0)) entry.latest = row.latest;
       }
     });
     const normalizedTransactionSections = [...sectionTotals.values()];
+
+    // Per-division transaction breakdown, on the same upload-date basis. Distinct
+    // from `divisionTiles`, which counts PENDING work per division from the
+    // monitoring rows — this counts the transactions the upload itself carried.
+    const transactionDivisions = (transactionSummary.transactionDivisions || [])
+      .map((row) => ({
+        ...row,
+        key: row.division || row.key,
+        division: row.division || row.key,
+      }))
+      .filter((row) => toNumber(row.count) > 0)
+      .sort((left, right) => right.count - left.count);
+    const sectionDeltaAvailable = Boolean(transactionSummary.sectionDeltaAvailable);
+    const uploadDateSeries = transactionSummary.uploadDateSeries || [];
 
     const sectionOptions = [
       ...new Set(
@@ -2275,35 +2314,44 @@ export default function DashboardPage({ publicMode = false }) {
       return { ...division, current, previous, rows };
     }).filter((division) => division.current > 0);
 
+    // Per-section average days, weighted by each employee's pending count so a
+    // section's figure is the average across its transactions rather than across
+    // its people. `pending` is carried through so the chart/table can show the
+    // weight behind each bar.
     const avgMap = new Map();
     monitoringDetails.forEach((row) => {
       if (row.current <= 0) return;
       if (!avgMap.has(row.section))
         avgMap.set(row.section, {
           section: row.section,
-          total: 0,
+          weightedDays: 0,
+          pending: 0,
           accounts: 0,
           employees: 0,
         });
       const entry = avgMap.get(row.section);
-      entry.total += row.averageDays;
+      entry.weightedDays += row.averageDays * row.current;
+      entry.pending += row.current;
       entry.accounts += 1;
       entry.employees += 1;
     });
     const averageDays = [...avgMap.values()]
       .map((item) => ({
         ...item,
-        average: item.accounts ? item.total / item.accounts : 0,
+        average: weightedAverageDays(item.weightedDays, item.pending),
       }))
       .sort((left, right) => right.average - left.average);
     const grandAverageRows = allMonitoringDetails.filter(
       (row) => row.averageWeight > 0,
     );
     const grandAverageCount = grandAverageRows.length;
-    const grandAverageDays = grandAverageCount
-      ? grandAverageRows.reduce((sum, row) => sum + row.averageDays, 0) /
-        grandAverageCount
-      : 0;
+    const grandAverageDays = weightedAverageDays(
+      grandAverageRows.reduce(
+        (sum, row) => sum + row.averageDays * row.averageWeight,
+        0,
+      ),
+      grandAverageRows.reduce((sum, row) => sum + row.averageWeight, 0),
+    );
     const historyDateMap = new Map();
     allMonitoringDetails.forEach((row) => {
       const employeeKey =
@@ -2340,15 +2388,19 @@ export default function DashboardPage({ publicMode = false }) {
           (sum, employee) => sum + employee.count,
           0,
         );
+        // Weighted by each employee's pending count on that date, so the trend
+        // line tracks the average across transactions and stays comparable with
+        // the headline figure.
         const averageRows = pendingEmployees.filter(
           (employee) => employee.averageDays > 0,
         );
-        const averageDays = averageRows.length
-          ? averageRows.reduce(
-              (sum, employee) => sum + employee.averageDays,
-              0,
-            ) / averageRows.length
-          : 0;
+        const averageDays = weightedAverageDays(
+          averageRows.reduce(
+            (sum, employee) => sum + employee.averageDays * employee.count,
+            0,
+          ),
+          averageRows.reduce((sum, employee) => sum + employee.count, 0),
+        );
         return {
           key: point.key,
           date: point.date,
@@ -2446,6 +2498,9 @@ export default function DashboardPage({ publicMode = false }) {
       trend,
       monthlySectionTrend,
       transactionSections,
+      transactionDivisions,
+      sectionDeltaAvailable,
+      uploadDateSeries,
       transactionTypes,
       latestTransactionSectionTime,
       latestTime,
@@ -2453,13 +2508,16 @@ export default function DashboardPage({ publicMode = false }) {
       totalTransactions: transactionSummary.totalTransactions || 0,
       previousTotalTransactions:
         transactionSummary.previousTotalTransactions || 0,
-      // Workbook-sourced General Totals for the "Total IIS Transactions" card.
+      // "Total IIS Transactions": distinct transactions the latest upload date
+      // landed, against the same measure for the previous upload date.
       generalTotalCurrent:
         transactionSummary.generalTotal?.current ??
         (transactionSummary.totalTransactions || 0),
       generalTotalPrevious:
         transactionSummary.generalTotal?.previous ??
         (transactionSummary.previousTotalTransactions || 0),
+      generalTotalCurrentDate: transactionSummary.generalTotal?.currentDateKey || null,
+      generalTotalPreviousDate: transactionSummary.generalTotal?.previousDateKey || null,
       latestUploadCount: transactionSummary.latestUploadCount || 0,
     };
   }, [dashboardData, filters]);
@@ -2488,6 +2546,39 @@ export default function DashboardPage({ publicMode = false }) {
             sorter: (a, b) => toNumber(a.count) - toNumber(b.count),
             render: formatNumber,
           },
+          // Only shown when the previous upload actually has a recorded
+          // breakdown. Before per-upload snapshots existed those rows were
+          // re-stamped away, so a "previous" figure would be invented.
+          ...(analytics.sectionDeltaAvailable
+            ? [
+                {
+                  title: "Previous Upload",
+                  dataIndex: "previous",
+                  key: "previous",
+                  align: "right",
+                  sorter: (a, b) => toNumber(a.previous) - toNumber(b.previous),
+                  render: formatNumber,
+                },
+                {
+                  title: "Change",
+                  dataIndex: "difference",
+                  key: "difference",
+                  align: "right",
+                  sorter: (a, b) =>
+                    toNumber(a.difference) - toNumber(b.difference),
+                  render: (value) => {
+                    const diff = toNumber(value);
+                    if (!diff) return <Tag>0</Tag>;
+                    return (
+                      <Tag color={diff > 0 ? "red" : "green"}>
+                        {diff > 0 ? "+" : ""}
+                        {formatNumber(diff)}
+                      </Tag>
+                    );
+                  },
+                },
+              ]
+            : []),
           {
             title: "Latest Activity",
             dataIndex: "latest",
@@ -2914,10 +3005,13 @@ export default function DashboardPage({ publicMode = false }) {
                   color: "#1677ff",
                   icon: <DatabaseOutlined />,
                   rows: analytics.transactionSections,
+                  divisions: analytics.transactionDivisions,
                   summary: {
                     current: analytics.generalTotalCurrent,
                     previous: analytics.generalTotalPrevious,
-                    previousLabel: "Previous Total",
+                    previousLabel: analytics.generalTotalPreviousDate
+                      ? `Previous Upload (${formatDate(analytics.generalTotalPreviousDate)})`
+                      : "Previous Total",
                   },
                 })
               }
@@ -2940,8 +3034,9 @@ export default function DashboardPage({ publicMode = false }) {
                 />
               )}
               <Text type="secondary">
-                Previous total:{" "}
-                {formatNumber(analytics.generalTotalPrevious)}
+                {analytics.generalTotalPreviousDate
+                  ? `Previous upload (${formatDate(analytics.generalTotalPreviousDate)}): ${formatNumber(analytics.generalTotalPrevious)}`
+                  : `Previous total: ${formatNumber(analytics.generalTotalPrevious)}`}
               </Text>
             </Card>
           </motion.div>
@@ -3490,6 +3585,46 @@ export default function DashboardPage({ publicMode = false }) {
                   />
                 )}
               </Card>
+
+              {/* Per-division breakdown, on the same upload-date basis as the
+                  headline total, so both lists sum to the same figure. */}
+              {detail.type === "transactions" && detail.divisions?.length > 0 && (
+                <Card size="small" title="Division Analytics" style={{ marginTop: 12 }}>
+                  <div className="detail-section-list detail-section-list-colored">
+                    {detail.divisions.map((item, index) => (
+                      <div
+                        key={item.key || item.division}
+                        style={{
+                          "--section-color":
+                            SECTION_COLORS[index % SECTION_COLORS.length],
+                        }}
+                      >
+                        <span className="detail-section-dot" />
+                        <Text strong className="detail-section-name">
+                          {item.division}
+                        </Text>
+                        <Space size={8} wrap>
+                          <Tag color="blue" className="detail-section-metric-tag">
+                            Transactions {formatNumber(item.count)}
+                          </Tag>
+                          {analytics.sectionDeltaAvailable &&
+                            toNumber(item.difference) !== 0 && (
+                              <Tag
+                                color={
+                                  toNumber(item.difference) > 0 ? "red" : "green"
+                                }
+                                className="detail-section-metric-tag"
+                              >
+                                {toNumber(item.difference) > 0 ? "+" : ""}
+                                {formatNumber(toNumber(item.difference))}
+                              </Tag>
+                            )}
+                        </Space>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
             </div>
             <Table
               size="small"
@@ -3601,18 +3736,23 @@ export default function DashboardPage({ publicMode = false }) {
                   render: (_, row) => `${row.average.toFixed(2)}d`,
                 },
                 {
-                  title: "Personnel Averaged",
+                  title: "Personnel",
                   dataIndex: "accounts",
                   key: "accounts",
                   align: "right",
                   render: formatNumber,
                 },
                 {
-                  title: "Total Days Accumulated",
-                  dataIndex: "total",
-                  key: "total",
+                  // The weight behind the average. It replaces the old "Total
+                  // Days Accumulated" (a sum of per-employee averages), which
+                  // was only meaningful while the average was unweighted and
+                  // explained nothing about how it was reached.
+                  title: "Pending Transactions",
+                  dataIndex: "pending",
+                  key: "pending",
                   align: "right",
-                  render: (v) => `${toNumber(v).toFixed(1)}d`,
+                  sorter: (a, b) => toNumber(a.pending) - toNumber(b.pending),
+                  render: formatNumber,
                 },
               ]}
               pagination={{

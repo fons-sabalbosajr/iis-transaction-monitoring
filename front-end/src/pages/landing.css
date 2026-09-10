@@ -1120,6 +1120,259 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
+   VERA SECTION
+   Full-bleed and dark in BOTH page themes on purpose — the tonal break is
+   what makes VERA read as a distinct product inside the system rather than
+   another feature row. That also means it needs almost no `.lp-dark`
+   overrides: the section owns its own palette.
+═══════════════════════════════════════════════════════════════════════ */
+.lp-vera {
+  background: radial-gradient(120% 120% at 15% 0%, #12263f 0%, #0b1220 55%, #080d16 100%);
+  overflow: hidden;
+  padding: clamp(52px, 6vw, 84px) clamp(16px, 4vw, 48px);
+  position: relative;
+}
+
+.lp-vera-bg {
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+  z-index: 0;
+}
+
+/* Faint blinking cell grid — reads as "watching the data" without being busy. */
+.lp-vera-cells {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(8, 1fr);
+  inset: 8% 6%;
+  opacity: 0.5;
+  position: absolute;
+}
+
+.lp-vera-cell {
+  animation: lp-vera-blink 4.2s ease-in-out infinite;
+  background: rgba(45, 214, 214, 0.16);
+  border-radius: 6px;
+  min-height: 26px;
+  opacity: 0.08;
+}
+
+@keyframes lp-vera-blink {
+  0%, 100% { opacity: 0.06; transform: scale(0.9); }
+  50%      { opacity: 0.3;  transform: scale(1.06); }
+}
+
+.lp-vera-orb {
+  border-radius: 50%;
+  filter: blur(70px);
+  opacity: 0.45;
+  position: absolute;
+}
+
+.lp-vera-orb-1 {
+  background: rgba(22, 119, 255, 0.55);
+  height: 320px;
+  left: -70px;
+  top: -90px;
+  width: 320px;
+}
+
+.lp-vera-orb-2 {
+  background: rgba(82, 196, 26, 0.4);
+  bottom: -130px;
+  height: 380px;
+  right: -80px;
+  width: 380px;
+}
+
+.lp-vera-inner {
+  align-items: start;
+  display: grid;
+  gap: clamp(28px, 4vw, 56px);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  margin: 0 auto;
+  max-width: 1200px;
+  position: relative;
+  z-index: 1;
+}
+
+/* ── Intro column ───────────────────────────────────────────────────── */
+.lp-vera-avatar {
+  align-items: center;
+  display: flex;
+  height: 120px;
+  justify-content: center;
+  margin-bottom: 20px;
+  position: relative;
+  width: 120px;
+}
+
+.lp-vera-core {
+  align-items: center;
+  background: radial-gradient(circle at 50% 40%, rgba(19, 194, 194, 0.28), rgba(15, 39, 69, 0.6));
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(45, 214, 214, 0.35), 0 10px 30px rgba(0, 0, 0, 0.35);
+  display: flex;
+  height: 92px;
+  justify-content: center;
+  position: relative;
+  width: 92px;
+  z-index: 2;
+  animation: lp-vera-float 3.4s ease-in-out infinite alternate;
+}
+
+@keyframes lp-vera-float {
+  from { transform: translateY(-5px); }
+  to   { transform: translateY(5px); }
+}
+
+.lp-vera-ring {
+  animation: lp-vera-spin 16s linear infinite;
+  border: 1.5px dashed rgba(45, 214, 214, 0.5);
+  border-radius: 50%;
+  inset: 6px;
+  position: absolute;
+}
+
+.lp-vera-ring-2 {
+  animation: lp-vera-spin 24s linear infinite reverse;
+  border-color: rgba(82, 196, 26, 0.28);
+  border-style: solid;
+  inset: -8px;
+}
+
+@keyframes lp-vera-spin {
+  to { transform: rotate(1turn); }
+}
+
+.lp-vera-kicker {
+  background: rgba(45, 214, 214, 0.14) !important;
+  border-color: rgba(45, 214, 214, 0.3) !important;
+  color: #7fe7e7 !important;
+}
+
+.lp-vera-title {
+  color: #fff !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.01em;
+  margin: 10px 0 14px !important;
+}
+
+.lp-vera-gradient {
+  background: linear-gradient(90deg, #4096ff, #2dd6d6 55%, #73d13d);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.lp-vera-lead {
+  color: #d7e5f5 !important;
+  font-size: clamp(15px, 1.5vw, 17px) !important;
+  line-height: 1.65 !important;
+  margin: 0 0 14px !important;
+}
+
+.lp-vera-desc {
+  color: #a9c0da !important;
+  font-size: 14.5px !important;
+  line-height: 1.7 !important;
+  margin: 0 0 18px !important;
+}
+
+.lp-vera-actions {
+  margin-top: 2px;
+}
+
+.lp-vera-chip {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  border-radius: 999px !important;
+  color: #c7d9ee !important;
+  font-size: 12px !important;
+  padding: 4px 12px !important;
+}
+
+/* ── Capability grid ────────────────────────────────────────────────── */
+.lp-vera-features {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.lp-vera-feature {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  display: flex;
+  gap: 12px;
+  height: 100%;
+  padding: 16px;
+  transition: background 0.22s ease, border-color 0.22s ease, transform 0.22s ease;
+}
+
+.lp-vera-feature:hover {
+  background: rgba(45, 214, 214, 0.09);
+  border-color: rgba(45, 214, 214, 0.38);
+  transform: translateY(-3px);
+}
+
+.lp-vera-feature-ic {
+  align-items: center;
+  background: linear-gradient(135deg, rgba(22, 119, 255, 0.22), rgba(82, 196, 26, 0.22));
+  border: 1px solid rgba(45, 214, 214, 0.28);
+  border-radius: 10px;
+  color: #2dd6d6;
+  display: flex;
+  flex: 0 0 auto;
+  font-size: 17px;
+  height: 38px;
+  justify-content: center;
+  width: 38px;
+}
+
+.lp-vera-feature-body h3 {
+  color: #fff;
+  font-size: 14.5px;
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+
+.lp-vera-feature-body p {
+  color: #a9c0da;
+  font-size: 12.8px;
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* The Reveal wrapper must stretch, or cards in a row lose equal heights. */
+.lp-vera-features > div {
+  height: 100%;
+}
+
+@media (max-width: 991px) {
+  .lp-vera-inner { grid-template-columns: 1fr; }
+  .lp-vera-intro { text-align: center; }
+  .lp-vera-avatar { margin-inline: auto; }
+  .lp-vera-actions { justify-content: center; }
+}
+
+@media (max-width: 575px) {
+  .lp-vera-features { grid-template-columns: 1fr; }
+  .lp-vera-cells { grid-template-columns: repeat(5, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-vera-cell,
+  .lp-vera-core,
+  .lp-vera-ring,
+  .lp-vera-ring-2 {
+    animation: none !important;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
    DARK MODE — activated by `.lp-dark` on the shell. antd's darkAlgorithm
    handles the Card/Tag/Progress/Button surfaces; these overrides fix the
    custom-coloured text and section backgrounds so everything stays readable.
