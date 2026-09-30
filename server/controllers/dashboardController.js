@@ -16,6 +16,23 @@ const boundedRefresh = () => Promise.race([
   refreshIisDataCachesNow().catch(() => {}),
   new Promise((resolve) => setTimeout(resolve, FORCED_REFRESH_MAX_WAIT_MS)),
 ]);
+// A cold snapshot build (first start with no disk snapshot) can take minutes
+// over the Atlas link, and nginx gives up at 60s with a bare 504. Answer before
+// that with a message the dashboard can show; the build keeps running and the
+// next attempt is served from it.
+const COLD_PAYLOAD_MAX_WAIT_MS = 45000;
+const dashboardPayloadWithinLimit = () => {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error('Dashboard data is still loading after a server restart. Please try again in a minute.');
+      error.status = 503;
+      reject(error);
+    }, COLD_PAYLOAD_MAX_WAIT_MS);
+  });
+  return Promise.race([buildDashboardAnalyticsPayload(), timeout]).finally(() => clearTimeout(timer));
+};
+
 const PUBLIC_ACTIONS = new Set([
   'dashboard.public.share_email',
   'dashboard.public.export_csv',
@@ -230,7 +247,7 @@ const publicLogMeta = (req, extra = {}) => ({
 
 export const getPublicDashboardData = async (req, res, next) => {
   try {
-    const payload = await buildDashboardAnalyticsPayload();
+    const payload = await dashboardPayloadWithinLimit();
     logActivity({
       action: 'dashboard.public.visit',
       actor: 'public',
@@ -312,7 +329,7 @@ export const getDashboardSetupStatus = async (_req, res) => {
 export const getDashboardAnalytics = async (req, res, next) => {
   try {
     if (req.query?.refresh === 'true') await boundedRefresh();
-    const payload = await buildDashboardAnalyticsPayload();
+    const payload = await dashboardPayloadWithinLimit();
     return res.json(payload.transactionSummary);
   } catch (error) {
     return next(error);
@@ -322,7 +339,7 @@ export const getDashboardAnalytics = async (req, res, next) => {
 export const getDashboardData = async (req, res, next) => {
   try {
     if (req.query?.refresh === 'true') await boundedRefresh();
-    const payload = await buildDashboardAnalyticsPayload();
+    const payload = await dashboardPayloadWithinLimit();
     return res.json(payload);
   } catch (error) {
     return next(error);

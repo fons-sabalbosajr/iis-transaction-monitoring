@@ -1,3 +1,9 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { gunzip, gzip } from 'node:zlib';
+import mongoose from 'mongoose';
 import IISTransaction from '../models/IISTransaction.js';
 import IISPersonnel from '../models/IISPersonnel.js';
 import { CACHE_SCOPES, broadcastInvalidate, onRemoteInvalidate } from './clusterBus.js';
@@ -32,7 +38,30 @@ const BASE_TRANSACTION_FIELDS = [...new Set([
   // Receiver-group extras.
   'transactionKey', 'transactionNo', 'senderName',
   'status', 'sourceFile', 'receiverMatchStatus', 'dateStarted',
+  // Drives the incremental refresh below.
+  'updatedAt',
 ])].join(' ');
+
+// ── Incremental sync ────────────────────────────────────────────────────────
+// The snapshot is ~51k rows / ~34 MB, and the Atlas link measured ~80-230 KB/s,
+// so every full reload took 2.5-9 minutes. It ran on every restart, after every
+// upload and on every 30-minute refresh — ~1.6 GB a day re-downloading rows that
+// had not changed — and requests waiting on it hit nginx's 60s limit as 504s.
+//
+// Now only a restart with no disk snapshot (or the daily resync) does a full
+// read. Everything else fetches rows whose `updatedAt` moved since the last
+// sync. Every write path to iis-data goes through Mongoose with timestamps on,
+// so `updatedAt` is reliable; deletions are caught by comparing counts.
+const FULL_RESYNC_MS = 24 * 60 * 60 * 1000;
+// Re-read a margin before the last sync so a write stamped by a machine with a
+// slightly slow clock (a dev PC pointed at this database) is never skipped.
+const SYNC_OVERLAP_MS = 10 * 60 * 1000;
+const SNAPSHOT_DIR = process.env.IIS_SNAPSHOT_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.cache');
+const SNAPSHOT_FILE = path.join(SNAPSHOT_DIR, 'iis-base-snapshot.ejson.gz');
+const SNAPSHOT_FORMAT = 1;
+const { EJSON } = mongoose.mongo.BSON;
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
 
 let baseCache = null;
 let baseRequest = null;
@@ -41,8 +70,80 @@ let baseRequestStartedAt = null;
 let analyticsCache = null;
 let receiverGroupsCache = null;
 let uploadWindowCache = null;
+// Rows keyed by _id, the latest `updatedAt` seen, and when a full read last ran.
+let syncState = null;
 
 const isFresh = (entry) => entry && Date.now() - entry.createdAt < CACHE_TTL_MS;
+
+const latestUpdatedAt = (rows) => rows.reduce((latest, row) => {
+  const time = row.updatedAt ? new Date(row.updatedAt).getTime() : 0;
+  return time > latest ? time : latest;
+}, 0);
+
+const loadSnapshotFromDisk = async () => {
+  try {
+    const raw = (await gunzipAsync(await readFile(SNAPSHOT_FILE))).toString('utf8');
+    const snapshot = EJSON.parse(raw, { relaxed: false });
+    if (snapshot?.format !== SNAPSHOT_FORMAT || snapshot.fields !== BASE_TRANSACTION_FIELDS || !Array.isArray(snapshot.transactions)) return null;
+    return snapshot;
+  } catch {
+    return null; // missing, unreadable or from another schema: fall back to a full read
+  }
+};
+
+// Written to a temp file and renamed, so a crash mid-write never leaves a
+// truncated snapshot for the next start to load.
+const saveSnapshotToDisk = async () => {
+  if (!syncState) return;
+  try {
+    // Serialised before the first await so the file is one consistent instant
+    // even if another sync starts while it is being written.
+    const body = EJSON.stringify({
+      format: SNAPSHOT_FORMAT,
+      fields: BASE_TRANSACTION_FIELDS,
+      syncedTo: syncState.syncedTo,
+      fullSyncAt: syncState.fullSyncAt,
+      transactions: [...syncState.rows.values()],
+    }, { relaxed: false });
+    await mkdir(SNAPSHOT_DIR, { recursive: true });
+    const tmp = `${SNAPSHOT_FILE}.tmp`;
+    await writeFile(tmp, await gzipAsync(body));
+    await rename(tmp, SNAPSHOT_FILE);
+  } catch (error) {
+    console.warn('[iis-cache] snapshot not saved:', error.message);
+  }
+};
+
+const fetchAllTransactions = () => IISTransaction.find({}).select(BASE_TRANSACTION_FIELDS).lean().maxTimeMS(45000);
+
+const syncTransactions = async () => {
+  const needsFullRead = !syncState || Date.now() - syncState.fullSyncAt > FULL_RESYNC_MS;
+  if (needsFullRead) {
+    const rows = await fetchAllTransactions();
+    syncState = { rows: new Map(rows.map((row) => [String(row._id), row])), syncedTo: latestUpdatedAt(rows), fullSyncAt: Date.now() };
+    return { mode: 'full', fetched: rows.length };
+  }
+
+  const since = new Date(Math.max(0, syncState.syncedTo - SYNC_OVERLAP_MS));
+  const [changed, serverCount] = await Promise.all([
+    IISTransaction.find({ updatedAt: { $gte: since } }).select(BASE_TRANSACTION_FIELDS).lean().maxTimeMS(45000),
+    IISTransaction.countDocuments({}).maxTimeMS(15000),
+  ]);
+  changed.forEach((row) => syncState.rows.set(String(row._id), row));
+  syncState.syncedTo = Math.max(syncState.syncedTo, latestUpdatedAt(changed));
+
+  // Local rows are a superset of the server's (inserts arrive via `changed`),
+  // so equal counts mean nothing was deleted. Only on a mismatch pay for the
+  // id list (~1 MB) to find what went.
+  let removed = 0;
+  if (syncState.rows.size !== serverCount) {
+    const ids = new Set((await IISTransaction.find({}).select('_id').lean().maxTimeMS(45000)).map((row) => String(row._id)));
+    [...syncState.rows.keys()].forEach((id) => {
+      if (!ids.has(id)) { syncState.rows.delete(id); removed += 1; }
+    });
+  }
+  return { mode: 'incremental', fetched: changed.length, removed };
+};
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
 
 const compactEmployee = (employee) => employee ? {
@@ -58,10 +159,27 @@ const compactEmployee = (employee) => employee ? {
 const refreshBaseData = () => {
   if (baseRequest) return baseRequest;
   baseRequestStartedAt = Date.now();
-  baseRequest = Promise.all([
-    IISTransaction.find({}).select(BASE_TRANSACTION_FIELDS).lean().maxTimeMS(45000),
-    IISPersonnel.find({}).lean().maxTimeMS(15000),
-  ])
+  baseRequest = (async () => {
+    // First refresh after a restart: resume from the disk snapshot, so only
+    // the rows changed while the server was down cross the network.
+    if (!syncState) {
+      const snapshot = await loadSnapshotFromDisk();
+      if (snapshot) {
+        syncState = {
+          rows: new Map(snapshot.transactions.map((row) => [String(row._id), row])),
+          syncedTo: snapshot.syncedTo,
+          fullSyncAt: snapshot.fullSyncAt,
+        };
+      }
+    }
+    const [result, personnel] = await Promise.all([
+      syncTransactions(),
+      IISPersonnel.find({}).lean().maxTimeMS(15000),
+    ]);
+    console.log(`[iis-cache] ${result.mode} sync: ${result.fetched} rows fetched${result.removed ? `, ${result.removed} removed` : ''} in ${((Date.now() - baseRequestStartedAt) / 1000).toFixed(1)}s`);
+    if (result.mode === 'full' || result.fetched || result.removed) saveSnapshotToDisk();
+    return [[...syncState.rows.values()], personnel];
+  })()
     .then(([transactions, personnel]) => {
       const value = { transactions, personnel };
       baseVersion += 1;

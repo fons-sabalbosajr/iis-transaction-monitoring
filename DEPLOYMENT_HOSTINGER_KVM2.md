@@ -208,6 +208,23 @@ curl -s -o /dev/null -w 'gzip:  %{size_download} bytes\n' -H 'Accept-Encoding: g
 curl -s -o /dev/null -w 'plain: %{size_download} bytes\n' -H 'Accept-Encoding: identity' http://127.0.0.1:5100/api/dashboard/public
 ```
 
+### IIS data snapshot
+
+The API keeps a gzipped copy of the IIS transaction snapshot at
+`server/.cache/iis-base-snapshot.ejson.gz` (a few MB; override the folder with
+`IIS_SNAPSHOT_DIR`). On restart it loads this file and fetches only the rows
+that changed from MongoDB, instead of re-downloading all ~50k rows — a full
+read over the Atlas link takes minutes. The very first start after deploying
+this (or after deleting the file) still does one full read; during it the
+dashboard answers "still loading, try again in a minute" rather than a 504.
+
+```bash
+pm2 logs embr3-iis-api --lines 50 --nostream | grep iis-cache   # "full sync" once, then "incremental sync"
+ls -lh /var/www/embr3-iis-monitoring/server/.cache/
+```
+
+Deleting the folder is always safe; it only forces the next start to do a full read.
+
 ## 7. Configure Nginx
 
 Create an Nginx site:

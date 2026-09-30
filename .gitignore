@@ -12,6 +12,8 @@ pnpm-debug.log*
 Thumbs.db
 .vscode/
 coverage/
+# IIS data snapshot the API keeps on disk to resume after restarts
+.cache/
 docs/
 
 # Personal MCP config — contains DB credentials, keep local
