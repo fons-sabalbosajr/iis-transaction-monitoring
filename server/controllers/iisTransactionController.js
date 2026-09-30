@@ -4,7 +4,7 @@ import IISPersonnel from '../models/IISPersonnel.js';
 import IISUploadBatch from '../models/IISUploadBatch.js';
 import { logActivity } from '../models/Log.js';
 import { getMonitoringSourceConfig, saveMonitoringSourceConfig } from '../services/monitoringSourceService.js';
-import { getCachedIisAnalytics, getCachedReceiverGroups, getLatestUploadWindow, invalidateIisDataCache } from '../services/iisDataCacheService.js';
+import { getCachedIisAnalytics, getCachedReceiverGroups, getIisBaseTransactions, getLatestUploadWindow, invalidateIisDataCache } from '../services/iisDataCacheService.js';
 import { invalidateUploadDateSeries, liveBreakdownForDate } from '../services/uploadDateSeriesService.js';
 import { CACHE_SCOPES, broadcastInvalidate, onRemoteInvalidate } from '../services/clusterBus.js';
 import { loadDataVizMonitoringRows, loadWeeklyHistory } from '../utils/excelHistoryUtils.js';
@@ -704,56 +704,25 @@ const GLITCH_LABELS = {
   no_status: 'Missing status',
 };
 
-// Broad candidate filter for potential glitches (non-terminal, undated, or
-// low-confidence match). Kept narrow enough to bound the scan.
-const GLITCH_CANDIDATE_FILTER = {
-  glitchResolved: { $ne: true },
-  $or: [
-    { status: { $not: TERMINAL_STATUS_RE } },
-    { transactionDate: { $in: ['', null] } },
-    { transactionDate: { $exists: false } },
-    { receiverMatchStatus: { $in: ['review', 'unmatched'] } },
-  ],
-};
+// Potential glitches: unresolved AND (non-terminal status, undated, or a
+// low-confidence receiver match). The same test the Mongo filter used to run:
+// `$not: regex` matches a missing status, `$in: ['', null]` a missing date.
+const isGlitchCandidate = (row) => row.glitchResolved !== true && (
+  !TERMINAL_STATUS_RE.test(row.status ?? '')
+  || row.transactionDate === '' || row.transactionDate == null
+  || row.receiverMatchStatus === 'review' || row.receiverMatchStatus === 'unmatched'
+);
 
-// Only the fields the glitch grouping/scoring, subtable display and export
-// actually use — avoids hydrating the ~30-field TRANSACTION_LIST_FIELDS for
-// every candidate row (roughly halves the payload/serialization cost).
-const GLITCH_CANDIDATE_FIELDS = [
-  'transactionKey', 'transactionNo', 'companyName', 'subject', 'type', 'status',
-  'receiverName', 'receiverEmployee', 'receiverMatchStatus',
-  'dateStarted', 'dateLastActed', 'daysFromLastActed', 'transactionDate',
-  'createdAt', 'glitchResolved',
-].join(' ');
-
-// In-memory candidate cache so pagination / filter changes don't re-scan Mongo.
-// Stale-while-revalidate (like the analytics cache): after the TTL, the existing
-// snapshot is served immediately while a single background scan refreshes it, so
-// IIS Glitches never blocks on a full candidate scan except on a cold cache.
-let _glitchCandidateCache = { rows: null, at: 0 };
-let _glitchCandidateRequest = null;
-const GLITCH_CACHE_TTL_MS = 30 * 60 * 1000;
-
-const fetchGlitchCandidates = () => {
-  if (_glitchCandidateRequest) return _glitchCandidateRequest; // de-dupe concurrent scans
-  _glitchCandidateRequest = IISTransaction.find(GLITCH_CANDIDATE_FILTER)
-    .select(GLITCH_CANDIDATE_FIELDS)
-    .lean()
-    .maxTimeMS(30000)
-    .then((rows) => {
-      _glitchCandidateCache = { rows, at: Date.now() };
-      return rows;
-    })
-    .finally(() => { _glitchCandidateRequest = null; });
-  return _glitchCandidateRequest;
-};
+// Candidates are filtered from the shared IIS snapshot instead of a query of
+// their own. That query matched 51,574 of 51,608 rows, so it was a second full
+// download — at startup, after every upload and every 30 minutes. Keyed on the
+// snapshot version, so any write that refreshes the snapshot (including raw
+// edits and receiver matches, which used to leave this list stale) is picked up.
+let _glitchCandidateCache = { rows: null, version: -1 };
 
 const invalidateGlitchCacheLocal = () => {
-  _glitchCandidateCache = { rows: null, at: 0 };
+  _glitchCandidateCache = { rows: null, version: -1 };
   _glitchRowsCache.clear();
-  // Warm a fresh snapshot in the background so the next glitch request doesn't
-  // block on the rebuild after a resolve/upload.
-  fetchGlitchCandidates().catch(() => {});
 };
 
 const invalidateGlitchCache = ({ broadcast = true } = {}) => {
@@ -764,24 +733,19 @@ const invalidateGlitchCache = ({ broadcast = true } = {}) => {
 onRemoteInvalidate(CACHE_SCOPES.GLITCHES, invalidateGlitchCacheLocal);
 
 const loadGlitchCandidates = async () => {
-  const fresh = _glitchCandidateCache.rows && (Date.now() - _glitchCandidateCache.at) < GLITCH_CACHE_TTL_MS;
-  if (fresh) return _glitchCandidateCache.rows;
-  if (_glitchCandidateCache.rows) {
-    fetchGlitchCandidates().catch(() => {}); // SWR: refresh in background, serve stale now
-    return _glitchCandidateCache.rows;
+  const { transactions, version } = await getIisBaseTransactions();
+  if (!_glitchCandidateCache.rows || _glitchCandidateCache.version !== version) {
+    _glitchCandidateCache = { rows: transactions.filter(isGlitchCandidate), version };
   }
-  return fetchGlitchCandidates();
+  return _glitchCandidateCache.rows;
 };
 
 /**
- * Pre-build the glitch candidate snapshot at boot.
- *
- * The IIS data caches were already warmed on startup, but this one was not — so
- * the first person to open IIS Glitches after a restart waited ~4.4s for a cold
- * candidate scan while every other page was instant. Fire-and-forget: a failure
- * here just means the first request rebuilds it, exactly as before.
+ * Pre-build the glitch candidate list at boot, so the first person to open
+ * IIS Glitches after a restart is not the one who waits for it. Shares the
+ * in-flight snapshot load with the dashboard warm-up rather than adding one.
  */
-export const warmGlitchCandidateCache = () => fetchGlitchCandidates()
+export const warmGlitchCandidateCache = () => loadGlitchCandidates()
   .then((rows) => console.log(`[iis-glitches] candidate cache warmed: ${rows.length} rows`))
   .catch((error) => console.warn('[iis-glitches] candidate warm-up skipped:', error.message));
 

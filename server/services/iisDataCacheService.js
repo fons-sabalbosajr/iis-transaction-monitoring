@@ -38,6 +38,11 @@ const BASE_TRANSACTION_FIELDS = [...new Set([
   // Receiver-group extras.
   'transactionKey', 'transactionNo', 'senderName',
   'status', 'sourceFile', 'receiverMatchStatus', 'dateStarted',
+  // IIS Glitches is derived from this snapshot too. It used to run its own
+  // query, which matched 51,574 of 51,608 rows (nearly every row has an open
+  // status) — a second full download at startup, after uploads and every 30
+  // minutes, competing for the same throttled link.
+  'companyName', 'subject', 'transactionDate', 'createdAt',
   // Drives the incremental refresh below.
   'updatedAt',
 ])].join(' ');
@@ -83,7 +88,10 @@ const latestUpdatedAt = (rows) => rows.reduce((latest, row) => {
 const loadSnapshotFromDisk = async () => {
   try {
     const raw = (await gunzipAsync(await readFile(SNAPSHOT_FILE))).toString('utf8');
-    const snapshot = EJSON.parse(raw, { relaxed: false });
+    // Relaxed EJSON: numbers come back as plain JS numbers, Dates and ObjectIds
+    // as themselves — the same types `.lean()` returns. Canonical mode would
+    // hand back Int32/Double wrapper objects for every number in every row.
+    const snapshot = EJSON.parse(raw, { relaxed: true });
     if (snapshot?.format !== SNAPSHOT_FORMAT || snapshot.fields !== BASE_TRANSACTION_FIELDS || !Array.isArray(snapshot.transactions)) return null;
     return snapshot;
   } catch {
@@ -104,7 +112,7 @@ const saveSnapshotToDisk = async () => {
       syncedTo: syncState.syncedTo,
       fullSyncAt: syncState.fullSyncAt,
       transactions: [...syncState.rows.values()],
-    }, { relaxed: false });
+    }, { relaxed: true });
     await mkdir(SNAPSHOT_DIR, { recursive: true });
     const tmp = `${SNAPSHOT_FILE}.tmp`;
     await writeFile(tmp, await gzipAsync(body));
@@ -252,6 +260,16 @@ export const warmIisDataCaches = async () => {
 // after an upload; normal reads stay on SWR.
 export const refreshIisDataCachesNow = async () => {
   await refreshBaseData();
+};
+
+/**
+ * The shared transaction snapshot plus its version, for callers that derive
+ * their own view of it (IIS Glitches). The version changes whenever the
+ * snapshot is replaced, so a derived result keyed on it can never go stale.
+ */
+export const getIisBaseTransactions = async () => {
+  const { transactions } = await getBaseData();
+  return { transactions, version: baseCache?.version ?? baseVersion };
 };
 
 export const getIisCacheStatus = () => ({
