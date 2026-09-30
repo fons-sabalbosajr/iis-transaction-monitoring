@@ -138,7 +138,9 @@ export default function TransactionUploadModal({ open, onClose }) {
         const { data } = await transactionApi.importRows(chunk, {
           headers: {
             'x-upload-session-id': uploadSessionId,
-            'x-upload-file-name': selectedFile.name,
+            // Header values must be ISO-8859-1. A raw name with an en dash, curly
+            // quote or emoji makes the browser refuse to send the request at all.
+            'x-upload-file-name': encodeURIComponent(selectedFile.name),
             'x-upload-total-rows': String(payloadRows.length),
             'x-upload-chunk-index': String(chunkIndex),
             'x-upload-chunk-count': String(chunkCount),

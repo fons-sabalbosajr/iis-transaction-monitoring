@@ -2,7 +2,7 @@ import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import helmet from 'helmet';
 import hpp from 'hpp';
 import { env } from './config/env.js';
@@ -15,8 +15,25 @@ import iisMonitoringSummaryRoutes from './routes/iisMonitoringSummaryRoutes.js';
 import iisTransactionRoutes from './routes/iisTransactionRoutes.js';
 import iisTransactionRecordRoutes from './routes/iisTransactionRecordRoutes.js';
 import veraRoutes from './routes/veraRoutes.js';
+import { verifyAuthToken } from './utils/tokenUtils.js';
 
 const app = express();
+
+// Budget requests per signed-in account, falling back to the client IP for
+// anonymous traffic. Keyed on IP alone, every workstation behind one office NAT
+// shared a single allowance: once the admin screens' polling used it up, every
+// request from that office — sign-in and upload chunks included — got a 429.
+const rateLimitKey = (req) => {
+  const token = req.cookies?.embr3_session;
+  if (token) {
+    try {
+      return `user:${verifyAuthToken(token).sub}`;
+    } catch {
+      // Expired or forged session: count it against the IP like any anonymous call.
+    }
+  }
+  return ipKeyGenerator(req.ip);
+};
 
 app.set('trust proxy', 1);
 app.use(helmet());
@@ -61,9 +78,13 @@ app.use(
   rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: env.generalRateLimit,
+    keyGenerator: rateLimitKey,
     skip: (req) => req.path === '/api/health',
     standardHeaders: true,
-    legacyHeaders: false
+    legacyHeaders: false,
+    // JSON like every other API error. The default plain-text body is invisible
+    // to the client's getApiMessage, so a 429 surfaced as "Something went wrong".
+    message: { message: 'Too many requests. Please wait a few minutes and try again.' }
   })
 );
 

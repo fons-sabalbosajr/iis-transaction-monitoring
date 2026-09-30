@@ -3729,9 +3729,23 @@ body.theme-dark .section-marquee-item strong {
     grid-template-columns: 1fr;
   }
 
+  /* Stacked, the row-sized flex-basis values (220px / 420px) turn into heights
+     and `wrap` pushed the filters and actions into a second column off the right
+     edge of the screen — phone users could not filter, export or refresh. */
   .dashboard-title-card {
     align-items: stretch;
     flex-direction: column;
+    flex-wrap: nowrap;
+  }
+
+  .dashboard-title-card > div:first-child,
+  .dashboard-title-card > .dashboard-filter-card,
+  .dashboard-title-card > .dashboard-header-action-bar {
+    flex: 0 0 auto;
+  }
+
+  .dashboard-header-action-bar {
+    justify-content: flex-start;
   }
 
   .dashboard-loading-shell {
@@ -4074,11 +4088,6 @@ body.theme-dark .public-dashboard-clock {
   max-width: calc(100vw - 24px);
   top: 24px;
   padding-bottom: 24px;
-}
-
-.ant-modal-root .ant-modal-wrap,
-.ant-modal-root .ant-modal-mask {
-  z-index: 1200;
 }
 
 /* ── Modal sizing and scrolling ───────────────────────────────────────
@@ -5457,11 +5466,6 @@ body.theme-dark {
   gap: 1px;
   line-height: 1.25;
   padding: 2px 0;
-}
-
-/* Keep the Select popup above the modal and never clipped by its body. */
-.ant-modal .ant-select-dropdown {
-  z-index: 1100;
 }
 
 /* ================================================================

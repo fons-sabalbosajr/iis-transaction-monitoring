@@ -130,6 +130,13 @@ export function ThemeProvider({ children }) {
       colorPrimary: isDark ? (palette.darkPrimaryColor || palette.primaryColor) : palette.primaryColor,
       borderRadius: palette.borderRadius,
       fontFamily: "'Poppins', system-ui, -apple-system, sans-serif",
+      // Base of antd's whole overlay stack. Modals must clear the VERA launcher
+      // and panel (z-index 1100), which used to be done by forcing
+      // `.ant-modal-wrap` to 1200 in CSS. That lifted the modal but not the
+      // popups antd layers relative to it, so every Select / DatePicker opened
+      // inside a modal (e.g. Match Receiver's employee list, inline z-index 1150)
+      // rendered BEHIND the modal. Raising the base keeps them in step.
+      zIndexPopupBase: 1200,
       // Facebook-style dark tokens
       ...(isDark && {
         colorBgBase: palette.darkSurfaceColor || '#18191a',

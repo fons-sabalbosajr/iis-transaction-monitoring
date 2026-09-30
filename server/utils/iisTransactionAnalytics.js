@@ -1,3 +1,5 @@
+import { foldDiacritics, separateNameSuffix } from './employeeNameMatch.js';
+
 export const TRANSACTION_ANALYTICS_FIELDS = [
   'type',
   'receiverName',
@@ -23,7 +25,7 @@ const EXCLUDED_WEEK_END_KEYS = new Set(['2026-04-02', '2026-04-09']);
 const cleanText = (value = '') => String(value || '').replace(/\s+/g, ' ').trim();
 
 export const normalizePersonKey = (value = '') =>
-  cleanText(value).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  foldDiacritics(cleanText(value)).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
 // Name suffixes and lone middle initials are dropped so matching focuses on the
 // significant first/last name tokens (handles "Jr", "III", middle initials).
@@ -103,7 +105,7 @@ export const findPersonnelMatch = (name, embeddedEmployee, personnelIndex) => {
     .find(Boolean);
   if (identityMatch) return identityMatch;
 
-  const normalizedName = normalizePersonKey(name || embeddedEmployee?.name);
+  const normalizedName = normalizePersonKey(separateNameSuffix(name || embeddedEmployee?.name));
   const exactNameMatch = personnelIndex.byNormalizedName.get(normalizedName);
   if (exactNameMatch) return exactNameMatch;
 

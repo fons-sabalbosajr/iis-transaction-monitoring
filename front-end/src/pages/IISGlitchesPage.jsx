@@ -124,7 +124,9 @@ export default function IISGlitchesPage() {
   // Lazy-loaded transactions per expanded employee row.
   const [expandedKeys, setExpandedKeys] = useState([]);
   const [detailByKey, setDetailByKey] = useState({});
-  const [flaggedOpen, setFlaggedOpen] = useState(false);
+  // Open by default: the flagged list is the page's only content, and starting
+  // collapsed left the page looking empty with nothing to "expand a row" on.
+  const [flaggedOpen, setFlaggedOpen] = useState(true);
 
   const [resolveTarget, setResolveTarget] = useState(null);
   const [resolving, setResolving] = useState(false);

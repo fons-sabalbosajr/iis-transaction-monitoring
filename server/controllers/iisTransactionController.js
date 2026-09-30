@@ -566,6 +566,17 @@ export const updateMonitoringSource = async (req, res, next) => {
   }
 };
 
+// The client percent-encodes the file name header (header values must be
+// ISO-8859-1). A client still on an older bundle sends it raw, so a value that
+// is not valid percent-encoding is kept as-is.
+const decodeHeaderValue = (value = '') => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
 export const importTransactions = async (req, res, next) => {
   try {
     const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
@@ -618,7 +629,7 @@ export const importTransactions = async (req, res, next) => {
     }
     const uploadMeta = {
       uploadSessionId: cleanText(req.get('x-upload-session-id')),
-      sourceFile: cleanText(req.get('x-upload-file-name')) || cleanText(validRows[0]?.sourceFile),
+      sourceFile: cleanText(decodeHeaderValue(req.get('x-upload-file-name'))) || cleanText(validRows[0]?.sourceFile),
       chunkIndex: chunkIndexHeader,
       chunkCount: chunkCountHeader,
       expectedRows: Number(req.get('x-upload-total-rows') || rows.length),

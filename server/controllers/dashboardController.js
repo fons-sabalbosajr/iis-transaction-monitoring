@@ -37,32 +37,43 @@ const mergeNormalizedSections = (sections = {}) => {
   return merged;
 };
 
-const workbookTrend = (monthlyTotals = [], uploadBatch = null) => {
-  const points = monthlyTotals.map(({ key, total }) => {
-    const date = new Date(`${key}-01T00:00:00Z`);
-    return {
-      key,
-      label: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
-      shortLabel: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
-      count: total,
-      cumulative: total,
-    };
-  });
-
-  if (!uploadBatch?.endTime) return points;
-  const key = toDateKey(uploadBatch.endTime).slice(0, 7);
+const monthPoint = (key, count) => {
   const date = new Date(`${key}-01T00:00:00Z`);
-  const uploadPoint = {
+  return {
     key,
     label: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
     shortLabel: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
-    count: uploadBatch.count,
-    cumulative: uploadBatch.count,
+    count,
+    cumulative: count,
   };
-  const existingIndex = points.findIndex((point) => point.key === key);
-  if (existingIndex >= 0) points[existingIndex] = uploadPoint;
-  else points.push(uploadPoint);
-  return points.sort((left, right) => left.key.localeCompare(right.key));
+};
+
+// Monthly totals from summary.xlsx, extended with the upload-date series. A
+// workbook month is its LAST weekly snapshot, so an uploaded month is likewise
+// its latest upload date's total — the same figure the headline card shows.
+// Previously only the single latest upload was appended, so every month between
+// the end of the workbook and the latest upload (Jun–Aug 2026) was missing from
+// the chart even though those uploads are on record.
+const workbookTrend = (monthlyTotals = [], uploadSeries = [], uploadBatch = null) => {
+  const points = new Map(monthlyTotals.map(({ key, total }) => [key, monthPoint(key, total)]));
+
+  const uploadMonths = new Map();
+  uploadSeries.forEach((row) => {
+    const key = String(row.dateKey || '').slice(0, 7);
+    if (!key || !Number(row.total)) return;
+    const existing = uploadMonths.get(key);
+    if (!existing || row.dateKey > existing.dateKey) uploadMonths.set(key, row);
+  });
+  uploadMonths.forEach((row, key) => points.set(key, monthPoint(key, Number(row.total))));
+
+  // Uploads that predate the manifests have no series row; keep the old
+  // behaviour of plotting the live latest batch for its month.
+  if (uploadMonths.size === 0 && uploadBatch?.endTime) {
+    const key = toDateKey(uploadBatch.endTime).slice(0, 7);
+    points.set(key, monthPoint(key, uploadBatch.count));
+  }
+
+  return [...points.values()].sort((left, right) => left.key.localeCompare(right.key));
 };
 
 const buildDashboardAnalyticsPayload = async () => {
@@ -153,7 +164,7 @@ const buildDashboardAnalyticsPayload = async () => {
     sections: mergeNormalizedSections(row.sections),
   }));
   const trend = useWorkbook
-    ? workbookTrend(weeklyHistory.monthlyTotals, useUploadBatch ? uploadBatch : null)
+    ? workbookTrend(weeklyHistory.monthlyTotals, uploadSummary.series || [], useUploadBatch ? uploadBatch : null)
     : analytics.monthlyTrend || [];
   const monitoringRows = useUploadBatch
     ? mergeMonitoringRowsWithUploadBatch(workbookRows, analytics.monitoringRows || [], uploadBatch)
@@ -270,16 +281,24 @@ export const logDashboardActivity = async (req, res) => {
 
 export const getDashboardSetupStatus = async (_req, res) => {
   const status = getIisCacheStatus();
-  const step = status.loading
+  // Only the cold build — no snapshot exists yet — is "setup". Admin clients
+  // lock every page but the dashboard while `running` is true, and this used to
+  // report every background refresh as running: the end of each upload, every
+  // 30-minute stale refresh and the startup warm-up. Admins were thrown back to
+  // the dashboard with the Upload menu and every other page disabled, even though
+  // stale-while-revalidate keeps serving the previous snapshot throughout.
+  const coldSetup = status.loading && !status.baseReady;
+  const step = coldSetup
     ? 'loading-records'
     : status.analyticsReady
       ? 'ready'
       : 'starting';
 
   return res.json({
-    running: status.loading,
+    running: coldSetup,
+    refreshing: status.loading,
     step,
-    process: status.loading ? 'Loading dashboard data' : (status.analyticsReady ? 'Dashboard cache ready' : 'Waiting for dashboard request'),
+    process: coldSetup ? 'Loading dashboard data' : (status.analyticsReady ? 'Dashboard cache ready' : 'Waiting for dashboard request'),
     cacheReady: status.analyticsReady,
     startedAt: status.startedAt,
     completedAt: status.updatedAt,

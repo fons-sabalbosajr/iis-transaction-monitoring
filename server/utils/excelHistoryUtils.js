@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import ExcelJS from 'exceljs';
+import { foldDiacritics } from './employeeNameMatch.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -205,7 +206,7 @@ const isoDate = (date) => {
   return `${y}-${m}-${d}`;
 };
 
-const normalizePersonKey = (value = '') => String(value || '')
+const normalizePersonKey = (value = '') => foldDiacritics(value || '')
   .toLowerCase()
   .replace(/[^a-z0-9\s]/g, ' ')
   .replace(/\s+/g, ' ')

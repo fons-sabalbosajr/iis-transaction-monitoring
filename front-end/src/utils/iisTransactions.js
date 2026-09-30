@@ -227,9 +227,16 @@ const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v']);
 const AUTO_ATTACH_MIN = 0.66;
 const HIGH_CONFIDENCE = 0.85;
 
+// "Climaco A. JuradoJr." -> "Climaco A. Jurado Jr.". IIS extracts glue the
+// suffix onto the surname, leaving a "juradojr" token that matches nobody. Only
+// a capitalised suffix right after a lowercase letter is split. Mirrors the
+// server's separateNameSuffix (server/utils/employeeNameMatch.js).
+const separateNameSuffix = (value = '') =>
+  String(value || '').replace(/([a-z])(Jr|Sr|II|III|IV)\b\.?/g, '$1 $2');
+
 // Reorder "Last, First M." -> "First M Last" so reversed exports still match.
 const canonicalNameForm = (value = '') => {
-  const raw = String(value || '').trim();
+  const raw = separateNameSuffix(value).trim();
   if (raw.includes(',')) {
     const [last, ...rest] = raw.split(',');
     return `${rest.join(' ')} ${last}`.replace(/\s+/g, ' ').trim();

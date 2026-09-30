@@ -6,15 +6,29 @@ const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v']);
 export const AUTO_ATTACH_MIN = 0.66;
 export const HIGH_CONFIDENCE = 0.85;
 
-export const normalizeName = (value = '') => String(value)
+// "Ordoñez" -> "Ordonez". Folding BEFORE stripping punctuation matters: the
+// strip used to turn every accented letter into a word break ("ordo ez"), so the
+// same person spelled with and without the tilde got two keys, and an accented
+// receiver never matched its HR-PMS record. Mirrors the client's searchText.js.
+export const foldDiacritics = (value = '') =>
+  String(value ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '');
+
+export const normalizeName = (value = '') => foldDiacritics(value)
   .toLowerCase()
   .replace(/[^a-z0-9\s]/g, ' ')
   .replace(/\s+/g, ' ')
   .trim();
 
+// "Climaco A. JuradoJr." -> "Climaco A. Jurado Jr.". IIS extracts glue the name
+// suffix onto the surname, which produced a single "juradojr" token that matches
+// nobody — six receivers sat unmatched for this alone. Only a capitalised suffix
+// directly after a lowercase letter is split, so ordinary names are untouched.
+export const separateNameSuffix = (value = '') =>
+  String(value || '').replace(/([a-z])(Jr|Sr|II|III|IV)\b\.?/g, '$1 $2');
+
 // Reorder "Last, First M." -> "First M Last".
 export const canonicalNameForm = (value = '') => {
-  const raw = String(value || '').trim();
+  const raw = separateNameSuffix(value).trim();
   if (raw.includes(',')) {
     const [last, ...rest] = raw.split(',');
     return `${rest.join(' ')} ${last}`.replace(/\s+/g, ' ').trim();

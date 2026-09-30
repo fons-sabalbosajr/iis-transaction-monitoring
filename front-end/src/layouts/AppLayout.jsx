@@ -178,20 +178,29 @@ export default function AppLayout() {
       setDashboardSetupStatus(null);
       return undefined;
     }
+    // Poll fast only while a setup is actually running. A flat 1.5s poll cost
+    // every open admin tab ~600 requests per 15 minutes — background tabs
+    // included — which alone could exhaust the API rate limit and lock the admin
+    // out of signing in and uploading.
     let mounted = true;
+    let timeoutId = null;
     const loadSetupStatus = async () => {
-      try {
-        const { data } = await dashboardApi.getSetupStatus();
-        if (mounted) setDashboardSetupStatus(data || null);
-      } catch {
-        if (mounted) setDashboardSetupStatus(null);
+      let running = false;
+      if (!document.hidden) {
+        try {
+          const { data } = await dashboardApi.getSetupStatus();
+          running = Boolean(data?.running);
+          if (mounted) setDashboardSetupStatus(data || null);
+        } catch {
+          if (mounted) setDashboardSetupStatus(null);
+        }
       }
+      if (mounted) timeoutId = window.setTimeout(loadSetupStatus, running ? 1500 : 30000);
     };
     loadSetupStatus();
-    const intervalId = window.setInterval(loadSetupStatus, 1500);
     return () => {
       mounted = false;
-      window.clearInterval(intervalId);
+      window.clearTimeout(timeoutId);
     };
   }, [user?.role]);
 
