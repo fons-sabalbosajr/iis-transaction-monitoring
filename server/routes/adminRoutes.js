@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { approveUser, backupData, createLog, deleteLog, deleteUser, getAccessPolicy, getAppStatus, getDbStatus, getIisLinkConfigStatus, getLogNotifications, getLogs, getUsers, probeIisLinkTransactions, saveAccessPolicy, updateLog, updateUser } from '../controllers/adminController.js';
+import { approveUser, backupData, createLog, deleteLog, deleteUser, getAccessPolicy, getAppStatus, getDbStatus, getIisLinkConfigStatus, getLogNotifications, getLogs, getUsers, probeIisLinkTransactions, saveAccessPolicy, saveHolidayDecor, updateLog, updateUser } from '../controllers/adminController.js';
 import { protect, requireAdmin } from '../middleware/authMiddleware.js';
 
 const router = Router();
@@ -23,5 +23,6 @@ router.post('/iis-link/probe', probeIisLinkTransactions);
 router.get('/backup', backupData);
 router.get('/access-policy', getAccessPolicy);
 router.put('/access-policy', saveAccessPolicy);
+router.put('/holiday-decor', saveHolidayDecor);
 
 export default router;

@@ -400,3 +400,31 @@ export const saveAccessPolicy = async (req, res, next) => {
     res.json({ message: 'Access policy saved' });
   } catch (err) { next(err); }
 };
+
+/* ── Christmas decorations ────────────────────────────────────── */
+// On/off switch for the sider snow, header parols and sign-in page decorations.
+// They only show Dec 1 – Jan 6 (Asia/Manila); a missing value counts as on.
+const HOLIDAY_DECOR_KEY = 'holiday_decor_enabled';
+
+// Public (the sign-in page reads it before anyone logs in): only this one flag.
+export const getHolidayDecor = async (req, res, next) => {
+  try {
+    const cfg = await SystemConfig.findOne({ key: HOLIDAY_DECOR_KEY }).lean();
+    res.json({ enabled: cfg?.value !== false });
+  } catch (err) { next(err); }
+};
+
+export const saveHolidayDecor = async (req, res, next) => {
+  try {
+    const { enabled } = req.body || {};
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({ message: 'enabled must be true or false' });
+    }
+    await SystemConfig.findOneAndUpdate(
+      { key: HOLIDAY_DECOR_KEY },
+      { value: enabled },
+      { upsert: true, new: true }
+    );
+    res.json({ enabled });
+  } catch (err) { next(err); }
+};

@@ -1,9 +1,13 @@
 import emblogo from '../assets/emblogo.svg';
+import { HolidayLogo } from './holiday/HolidayDecor.jsx';
 
-export default function BrandLogo({ compact = false }) {
+// `holiday` puts a Santa hat on the logo (the sider, in the Christmas season).
+export default function BrandLogo({ compact = false, holiday = false }) {
   return (
     <div className={compact ? 'brand brand-compact' : 'brand'}>
-      <img src={emblogo} alt="EMBR3 IIS Monitoring System" className="brand-logo" />
+      <HolidayLogo on={holiday}>
+        <img src={emblogo} alt="EMBR3 IIS Monitoring System" className="brand-logo" />
+      </HolidayLogo>
       {!compact && (
         <div className="brand-text">
           <strong>DENR-EMBR3</strong>

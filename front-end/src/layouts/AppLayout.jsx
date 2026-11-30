@@ -37,6 +37,8 @@ import { canEdit, hasAccess } from '../utils/accessPolicy.js';
 import { secureStorage } from '../utils/secureStorage.js';
 import { buildMatcher, normalizeSearch as normalizeSearchName, searchHaystack } from '../utils/searchText.js';
 import { useDebouncedValue } from '../utils/useDebouncedValue.js';
+import { HeaderLanterns, HolidayGarland, HolidaySiderLayer } from '../components/holiday/HolidayDecor.jsx';
+import { useHolidayOn } from '../components/holiday/useHolidayOn.js';
 
 const { Header, Sider, Content, Footer } = Layout;
 const { useBreakpoint } = Grid;
@@ -99,6 +101,8 @@ export default function AppLayout() {
   const [sourceConfig, setSourceConfig] = useState({ mode: 'excel', label: 'Excel Uploading' });
   const [dashboardSetupStatus, setDashboardSetupStatus] = useState(null);
   const { user, logout } = useAuth();
+  // Christmas decorations, Dec 1 – Jan 6, unless an admin switched them off.
+  const holidayOn = useHolidayOn();
   const { isDark, toggleMode } = useTheme();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
@@ -569,6 +573,8 @@ export default function AppLayout() {
         onCollapse={setCollapsed}
         width={240}
         className="dashboard-sider"
+        // `isolation` keeps the holiday snow layer behind the logo and menu.
+        style={{ isolation: 'isolate' }}
         collapsible={!isMobile}
         trigger={
           !isMobile ? (
@@ -578,9 +584,11 @@ export default function AppLayout() {
           ) : null
         }
       >
+        {holidayOn && <HolidaySiderLayer />}
         <div className="sider-brand">
-          <BrandLogo compact={collapsed && !isMobile} />
+          <BrandLogo compact={collapsed && !isMobile} holiday={holidayOn} />
         </div>
+        {holidayOn && <HolidayGarland />}
         {isIisSourceMode && (
           <div className="sider-source-card">
             <CloudServerOutlined className="sider-source-card-icon" />
@@ -634,6 +642,8 @@ export default function AppLayout() {
               notFoundContent={employeeSearchLoading ? 'Loading employees...' : employeeSearch.trim().length < 2 ? 'Type at least 2 characters' : 'No employees found'}
             /> 
           )}
+
+          {holidayOn && <HeaderLanterns height={64} />}
 
           {/* Right: actions pushed to far right */}
           <div className="header-actions">

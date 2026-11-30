@@ -15,6 +15,8 @@ import Swal from 'sweetalert2';
 import bgEmb from '../assets/bgemb.webp';
 import emblogo from '../assets/emblogo.svg';
 import VeraChat from '../components/vera/VeraChat.jsx';
+import { AuthHolidayDecor, HolidayCardGarland, HolidayLogo } from '../components/holiday/HolidayDecor.jsx';
+import { useHolidayOn } from '../components/holiday/useHolidayOn.js';
 import { useAuth } from '../context/useAuth.js';
 import { authApi, getApiMessage } from '../services/api.js';
 
@@ -140,6 +142,8 @@ export default function AuthPage({ mode }) {
   const [verifyState, setVerifyState] = useState(null); // { email } when verification needed
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  // Christmas decorations, Dec 1 – Jan 6, unless an admin switched them off.
+  const holidayOn = useHolidayOn();
   const { login, loginGuest, register } = useAuth();
 
   const activeMode = verifyState ? 'verify' : mode;
@@ -231,17 +235,23 @@ export default function AuthPage({ mode }) {
         <div className="bg-node bg-node-4" />
       </div>
 
+      {/* Christmas decorations, Dec 1 – Jan 6, unless switched off. */}
+      {holidayOn && <AuthHolidayDecor />}
+
       {/* ── centered floating card ── */}
       <div className="auth-overlay">
         <motion.div
-          className="auth-card"
+          className={`auth-card${holidayOn ? ' holiday-card' : ''}`}
           key={activeMode}
           initial={{ opacity: 0, y: 32, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.4, ease: 'easeOut' }}
         >
+          {holidayOn && <HolidayCardGarland />}
           <div className="auth-card-logo">
-            <img src={emblogo} alt="EMBR3" className="auth-logo-img" />
+            <HolidayLogo on={holidayOn}>
+              <img src={emblogo} alt="EMBR3" className="auth-logo-img" />
+            </HolidayLogo>
             <div className="auth-logo-name">
               <strong>EMBR3</strong>
               <span>IIS Monitoring System</span>

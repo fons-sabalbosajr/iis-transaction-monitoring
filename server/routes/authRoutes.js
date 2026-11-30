@@ -13,6 +13,7 @@ import {
   updatePreferences,
   verifyEmail
 } from '../controllers/authController.js';
+import { getHolidayDecor } from '../controllers/adminController.js';
 import { optionalProtect, protect } from '../middleware/authMiddleware.js';
 import { validate } from '../middleware/validate.js';
 import { env } from '../config/env.js';
@@ -77,6 +78,8 @@ router.post(
 
 router.post('/logout', protect, logout);
 router.get('/me', optionalProtect, me);
+// Public: whether the Christmas decorations are on (the sign-in page shows them).
+router.get('/holiday-decor', getHolidayDecor);
 router.patch('/me/preferences', protect, updatePreferences);
 
 router.post(
