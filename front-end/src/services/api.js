@@ -61,6 +61,7 @@ export const adminApi = {
   }),
   getAccessPolicy: () => api.get('/admin/access-policy'),
   saveAccessPolicy: (policy) => api.put('/admin/access-policy', { policy }),
+  saveHolidayDecor: (enabled) => api.put('/admin/holiday-decor', { enabled }),
   getIisLinkStatus: () => api.get('/admin/iis-link/status'),
   probeIisLink: (payload = {}) => api.post('/admin/iis-link/probe', payload),
   // IIS transaction record backup (MongoDB)

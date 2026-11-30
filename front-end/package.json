@@ -19,6 +19,7 @@
     "react": "latest",
     "react-dom": "latest",
     "react-router-dom": "latest",
+    "react-snowfall": "2.4.0",
     "sweetalert2": "latest"
   },
   "overrides": {

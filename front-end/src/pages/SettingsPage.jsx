@@ -21,7 +21,8 @@ import Swal from 'sweetalert2';
 import VeraSettings from '../components/vera/VeraSettings.jsx';
 import { useAuth } from '../context/useAuth.js';
 import { useTheme } from '../context/ThemeContext.jsx';
-import { authApi, adminApi, getApiMessage } from '../services/api.js';
+import { api, authApi, adminApi, getApiMessage } from '../services/api.js';
+import { refreshHolidayDecorSetting } from '../components/holiday/useHolidayDecorSetting.js';
 import { listAppNotifications, markAllNotificationsRead } from '../utils/appNotifications.js';
 import { canEdit } from '../utils/accessPolicy.js';
 import {
@@ -95,6 +96,33 @@ export default function SettingsPage() {
   // user, and which vendor their questions are sent to — so the tab is only shown
   // to the roles the server will accept a change from.
   const canConfigureVera = user?.role === 'admin' || user?.role === 'developer';
+
+  // Christmas decorations: one switch for everyone, so admins and developers
+  // only (the server's requireAdmin). Saved at once, apart from the per-user
+  // appearance draft above.
+  const canManageHolidayDecor = canConfigureVera;
+  const [holidayDecorEnabled, setHolidayDecorEnabled] = useState(null);
+  const [holidayDecorSaving, setHolidayDecorSaving] = useState(false);
+
+  useEffect(() => {
+    if (!canManageHolidayDecor) return;
+    api.get('/auth/holiday-decor')
+      .then(({ data }) => setHolidayDecorEnabled(data?.enabled !== false))
+      .catch(() => setHolidayDecorEnabled(true));
+  }, [canManageHolidayDecor]);
+
+  const handleHolidayDecorChange = async (enabled) => {
+    setHolidayDecorSaving(true);
+    try {
+      await adminApi.saveHolidayDecor(enabled);
+      setHolidayDecorEnabled(enabled);
+      refreshHolidayDecorSetting(enabled);
+    } catch (err) {
+      Swal.fire({ icon: 'error', title: 'Could not save', text: getApiMessage(err) });
+    } finally {
+      setHolidayDecorSaving(false);
+    }
+  };
 
   const handleSave = async () => {
     try {
@@ -258,8 +286,34 @@ export default function SettingsPage() {
           tooltip={{ formatter: (v) => `${v}px` }}
         />
       )
+    },
+    canManageHolidayDecor && {
+      key: 'holiday',
+      label: (
+        <div className="appearance-collapse-label">
+          <span>Christmas Decorations</span>
+          <Tag color={holidayDecorEnabled === false ? 'default' : 'green'}>
+            {holidayDecorEnabled === false ? 'Off' : 'On'}
+          </Tag>
+        </div>
+      ),
+      children: (
+        <div style={{ display: 'grid', gap: 6 }}>
+          <Space align="center" wrap>
+            <Switch
+              checked={holidayDecorEnabled !== false}
+              loading={holidayDecorEnabled === null || holidayDecorSaving}
+              onChange={handleHolidayDecorChange}
+              checkedChildren="On"
+              unCheckedChildren="Off"
+            />
+            <Text>Snow in the sidebar, parols in the header and a decorated sign-in page</Text>
+          </Space>
+          <Text type="secondary">Applies to everyone and saves right away. Shows only from Dec 1 to Jan 6.</Text>
+        </div>
+      )
     }
-  ];
+  ].filter(Boolean);
 
   const tabItems = [
     {
@@ -268,7 +322,7 @@ export default function SettingsPage() {
       children: (
         <motion.div {...fadeIn}>
           <Card size="small" className="settings-appearance-card">
-            <Collapse size="small" items={appearanceItems} defaultActiveKey={['mode', 'color', 'dark-color', 'radius']} />
+            <Collapse size="small" items={appearanceItems} defaultActiveKey={['mode', 'color', 'dark-color', 'radius', 'holiday']} />
             <Space wrap style={{ marginTop: 14 }}>
               {hasChanges && <Alert type="warning" showIcon title="Unsaved changes" style={{ padding: '4px 10px' }} />}
               {saved && !hasChanges && <Alert type="success" showIcon title="Settings saved" style={{ padding: '4px 10px' }} />}
