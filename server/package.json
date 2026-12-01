@@ -1,6 +1,6 @@
 {
   "name": "embr3-iis-monitoring-api",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Express and MongoDB API for EMBR3 IIS Monitoring System authentication.",
   "main": "server.js",
   "type": "module",
