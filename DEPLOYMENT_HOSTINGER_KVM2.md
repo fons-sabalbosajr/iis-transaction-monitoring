@@ -318,28 +318,85 @@ Then restart the API:
 pm2 restart embr3-iis-api --update-env
 ```
 
-## 9. Deploy Future GitHub Changes
+## 9. Deploy Future Changes (CI/CD + Versioning)
 
-After pushing changes to GitHub:
+Deploys are automated with GitHub Actions and driven by version tags. Do not
+`git pull` on the server any more: it now sits on a release tag (detached HEAD).
+
+- `.github/workflows/ci.yml` runs on every push to `main` and every pull request:
+  API `npm ci`, `npm run check` and a module-import smoke test; front-end
+  `npm ci`, `npm run lint` and `npm run build`.
+- `.github/workflows/deploy.yml` runs when a `vX.Y.Z` tag is pushed. It re-runs
+  CI on the tag, checks that the tag matches both `package.json` versions, SSHes
+  to the VPS to run `scripts/deploy.sh`, then publishes a GitHub Release.
+- `scripts/deploy.sh` checks out the tag, runs `npm ci` and `npm run check`,
+  builds the front-end into `dist.next/` while the live `dist/` keeps serving,
+  swaps it in, restarts PM2 and waits for `/api/health` to report the new
+  version. If any step fails it restores the previous release and restarts the
+  API on it. Every run is logged to `~/.embr3-iis-deploy/history.log`.
+
+### Cut a release
+
+Versions follow semantic versioning: `patch` for fixes, `minor` for new
+features, `major` for breaking changes.
 
 ```bash
-ssh deploy@72.61.125.232
-cd /var/www/embr3-iis-monitoring
-git pull origin main
-
-cd server
-npm install
-npm run check
-pm2 restart embr3-iis-api --update-env
-
-cd ../front-end
-npm install
-npm run lint
-npm run build
-
-sudo nginx -t
-sudo systemctl reload nginx
+git checkout main && git pull
+node scripts/bump-version.mjs minor     # or patch / major / 1.4.0
+git push origin main --follow-tags      # starts the Deploy workflow
 ```
+
+`bump-version.mjs` sets the same version in `front-end/` and `server/`
+(`package.json` and `package-lock.json`), adds a `CHANGELOG.md` entry from the
+commits since the previous tag, commits `chore(release): vX.Y.Z` and creates
+the annotated tag. Nothing leaves your machine until the `git push`.
+
+The running version is shown in the app footer and at `/api/health`.
+
+### Roll back
+
+GitHub > Actions > **Deploy** > **Run workflow** > enter an earlier tag (for
+example `v1.0.0`). The same pipeline redeploys that release.
+
+### One-time setup
+
+1. **Deploy key.** On the VPS, as the user that owns the PM2 process:
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "github-actions-deploy" -f ~/.ssh/github_actions_deploy
+   cat ~/.ssh/github_actions_deploy.pub >> ~/.ssh/authorized_keys
+   chmod 600 ~/.ssh/authorized_keys
+   cat ~/.ssh/github_actions_deploy        # copy this for VPS_SSH_KEY, then:
+   rm ~/.ssh/github_actions_deploy
+   ```
+
+2. **Host key.** From a machine that already trusts the server:
+
+   ```bash
+   grep 72.61.125.232 ~/.ssh/known_hosts   # copy for VPS_KNOWN_HOSTS
+   ```
+
+3. **GitHub secrets.** Repo > Settings > Secrets and variables > Actions >
+   New repository secret:
+
+   | Secret            | Value                                     |
+   | ----------------- | ----------------------------------------- |
+   | `VPS_HOST`        | `72.61.125.232`                           |
+   | `VPS_USER`        | the PM2 owner from step 1                 |
+   | `VPS_SSH_KEY`     | the private key printed in step 1         |
+   | `VPS_KNOWN_HOSTS` | the line(s) from step 2                   |
+
+   Optional **variables** (Variables tab), defaults shown:
+   `APP_DIR=/var/www/embr3-iis-monitoring`, `PM2_NAME=embr3-iis-api`,
+   `HEALTH_URL=http://127.0.0.1:5100/api/health`, `VPS_PORT=22`, and `APP_URL`
+   (the public URL, linked from each deployment).
+
+4. **Optional approval gate.** Settings > Environments > `production` >
+   Required reviewers. Each deploy then waits for a click before it touches the
+   VPS. The environment appears after the first deploy run.
+
+The server keeps its own `server/.env` and `front-end/.env.production`; they
+are not in git and the pipeline never touches them.
 
 ## 10. Health Checks
 
@@ -376,26 +433,20 @@ Application checks:
 - Run `apt update && apt upgrade -y` regularly and reboot when Ubuntu requires it.
 - Use PM2 logs for app errors, not browser-exposed debug output.
 
-## 12. Update App on VPS Terminal
+## 12. Manual Deploy From The VPS Terminal (fallback)
 
+Use this only if GitHub Actions is unavailable. It runs the same script as the
+pipeline, including the automatic rollback:
+
+```bash
 cd /var/www/embr3-iis-monitoring
-
-git fetch origin
-git pull --ff-only origin main
-
-cd /var/www/embr3-iis-monitoring/server
-npm install
-npm run check
-
-cd /var/www/embr3-iis-monitoring/front-end
-npm install
-npm run build
-
-pm2 restart embr3-iis-api --update-env
-
-nginx -t
-systemctl reload nginx
+git fetch --tags origin
+bash <(git show vX.Y.Z:scripts/deploy.sh) vX.Y.Z
 
 pm2 status
-curl -I http://127.0.0.1:5100/api/health
-curl -I http://72.61.125.232
+curl http://127.0.0.1:5100/api/health    # reports "version":"X.Y.Z"
+tail -n 5 ~/.embr3-iis-deploy/history.log
+```
+
+Nginx serves `front-end/dist` straight from disk, so it needs no reload after
+a deploy.

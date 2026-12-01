@@ -6,3 +6,6 @@ dist/
 npm-debug.log*
 .DS_Store
 Thumbs.db
+# Deploy builds beside the live dist/ and keeps the previous one for rollback
+dist.next/
+dist.prev/

@@ -1,0 +1,74 @@
+name: CI
+
+# Runs on every push to main and every pull request, and is reused by the
+# Deploy workflow as the gate a release must pass before it reaches the VPS.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to verify (defaults to the triggering ref)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: API (server)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # same major as the VPS (see DEPLOYMENT_HOSTINGER_KVM2.md)
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+
+      # node --check only parses files; importing app.js resolves the whole
+      # module graph, so a missing package or a bad import fails here instead
+      # of on the VPS after the restart. Dummy values satisfy config/env.js;
+      # nothing connects to MongoDB on import.
+      - name: Import the API module graph
+        env:
+          MONGO_URI: mongodb://127.0.0.1:1/ci
+          EMAIL_HOST: ci@example.com
+          EMAIL_APP_PASSWORD: ci
+          JWT_SECRET: ci-only-secret-not-used-anywhere-else
+        run: node --input-type=module -e "await import('./app.js'); console.log('API modules OK'); process.exit(0)"
+
+  front-end:
+    name: Front-end
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: front-end
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: front-end/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build

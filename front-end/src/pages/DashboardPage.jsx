@@ -403,6 +403,8 @@ const getRiskBand = (count) => {
   if (total <= 20) return "medium";
   return "high";
 };
+// Kept for the commented-out risk column further down; re-enable together.
+// eslint-disable-next-line no-unused-vars
 const getRiskColor = (count) => {
   const band = getRiskBand(count);
   if (band === "high") return "#e11d48";

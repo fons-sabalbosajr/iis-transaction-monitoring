@@ -5,6 +5,7 @@ import express from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import helmet from 'helmet';
 import hpp from 'hpp';
+import { readFileSync } from 'node:fs';
 import { env } from './config/env.js';
 import { errorHandler, notFound } from './middleware/errorMiddleware.js';
 import adminRoutes from './routes/adminRoutes.js';
@@ -88,8 +89,12 @@ app.use(
   })
 );
 
+// Release version; the deploy pipeline polls /api/health until it reports the
+// version that was just tagged, so a stale process can't pass as deployed.
+const { version: apiVersion } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', service: 'EMBR3 IIS Monitoring API' });
+  res.json({ status: 'ok', service: 'EMBR3 IIS Monitoring API', version: apiVersion });
 });
 
 app.use('/api/auth', authRoutes);

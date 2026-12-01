@@ -699,7 +699,7 @@ export default function AppLayout() {
         <Footer className="dashboard-footer">
           <div className="dashboard-footer-inner">
             <span className="dashboard-footer-brand">EMBR3 &mdash; IIS Transaction Monitoring System</span>
-            <span className="dashboard-footer-copy">&copy; {new Date().getFullYear()} Environmental Management Bureau. All rights reserved.</span>
+            <span className="dashboard-footer-copy">&copy; {new Date().getFullYear()} Environmental Management Bureau. All rights reserved. &middot; v{__APP_VERSION__}</span>
           </div>
         </Footer>
       </Layout>

@@ -1,6 +1,11 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import process from 'node:process';
+import { readFileSync } from 'node:fs';
+
+// Release version shown in the app footer. Bumped by scripts/bump-version.mjs
+// together with the server and the vX.Y.Z git tag that triggers a deploy.
+const { version: appVersion } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
 const normalizeBasePath = (basePath = '/') => {
   const trimmedBasePath = basePath.trim();
@@ -26,6 +31,9 @@ export default defineConfig(({ command, mode }) => {
   return {
     base: normalizeBasePath(env.VITE_BASE_PATH),
     plugins: [react()],
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion)
+    },
     server: {
       // Official dev port is 5173. strictPort keeps Vite on 5173 (it will fail
       // fast rather than silently switching ports) so the front-end origin

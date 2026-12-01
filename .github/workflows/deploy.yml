@@ -1,0 +1,113 @@
+name: Deploy
+
+# Production deploys are driven by version tags:
+#   node scripts/bump-version.mjs minor   (commits + tags vX.Y.Z)
+#   git push origin main --follow-tags    (this workflow runs for the tag)
+#
+# Roll back by running this workflow manually (Actions > Deploy > Run workflow)
+# with an earlier tag, e.g. v1.0.0.
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to deploy (an earlier tag rolls back)
+        required: true
+
+# One production deploy at a time; a second one waits instead of cancelling
+# a deploy that is half way through.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify release
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+  deploy:
+    name: Deploy to VPS
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    permissions:
+      contents: write # create the GitHub Release
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Check the tag matches the package versions
+        run: |
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::'$TAG' is not a vX.Y.Z tag"; exit 1 ;; esac
+          for dir in front-end server; do
+            version=$(node -p "require('./$dir/package.json').version")
+            if [ "v$version" != "$TAG" ]; then
+              echo "::error::$dir/package.json is $version but the tag is $TAG. Cut releases with scripts/bump-version.mjs."
+              exit 1
+            fi
+          done
+
+      - name: Configure SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          missing=""
+          for name in VPS_HOST VPS_USER VPS_SSH_KEY VPS_KNOWN_HOSTS; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository (or 'production' environment) secrets:$missing. See DEPLOYMENT_HOSTINGER_KVM2.md, section 9."
+            exit 1
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pinned host keys: the connection fails rather than trusting an
+          # unknown machine.
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Deploy ${{ env.TAG }}
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          APP_DIR: ${{ vars.APP_DIR || '/var/www/embr3-iis-monitoring' }}
+          PM2_NAME: ${{ vars.PM2_NAME || 'embr3-iis-api' }}
+          HEALTH_URL: ${{ vars.HEALTH_URL || 'http://127.0.0.1:5100/api/health' }}
+        run: |
+          # The script is streamed from this checkout, so the VPS always runs
+          # the deploy script that belongs to the release being deployed.
+          ssh -i ~/.ssh/deploy_key -p "$VPS_PORT" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
+            "$VPS_USER@$VPS_HOST" \
+            "bash -s -- $(printf '%q ' "$TAG" "$APP_DIR" "$PM2_NAME" "$HEALTH_URL")" \
+            < scripts/deploy.sh
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-from-tag
+          fi
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
