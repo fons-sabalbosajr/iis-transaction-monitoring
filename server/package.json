@@ -30,7 +30,7 @@
     "helmet": "latest",
     "hpp": "latest",
     "jsonwebtoken": "latest",
-    "mongoose": "latest",
+    "mongoose": "^9.13.6",
     "morgan": "latest",
     "nodemailer": "^9.0.3",
     "playwright": "^1.59.1",
